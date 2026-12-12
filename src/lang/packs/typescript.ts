@@ -1,131 +1,12 @@
+import { posix } from "../../core/path";
+import { makeQueryImportExtractor } from "../ts-query";
 import type { SyntaxNode } from "../pack";
 import type { LangPack, RawImport } from "../pack";
 import type { Effect } from "../../core/types";
 import { dirname, join, normalize } from "node:path";
 
 /** TS/JS 共享的 import 提取行为（含再导出与 require）。 */
-export function extractEsmImports(root: SyntaxNode): RawImport[] {
-	const out: RawImport[] = [];
-	const strip = (s: string): string => s.replace(/^['"]|['"]$/g, "");
-
-	const readSpecifier = (spec: SyntaxNode, module: string): void => {
-		const ids = spec.children.filter(
-			(x) => x.type === "identifier" || x.type === "property_identifier",
-		);
-		if (ids.length === 1) {
-			out.push({ local: ids[0]!.text, module, imported: ids[0]!.text });
-		} else if (ids.length >= 2) {
-			out.push({
-				local: ids[ids.length - 1]!.text,
-				module,
-				imported: ids[0]!.text,
-			});
-		}
-	};
-
-	const readClause = (clause: SyntaxNode | null, module: string): void => {
-		if (!clause) return;
-		for (const c of clause.children) {
-			if (c.type === "identifier") {
-				// 默认导入: import X from "m"
-				out.push({ local: c.text, module, imported: "default" });
-			} else if (c.type === "namespace_import") {
-				// import * as ns from "m"
-				const id = c.children[c.children.length - 1];
-				if (id && id.type === "identifier") {
-					out.push({ local: id.text, module, imported: null });
-				}
-			} else if (c.type === "named_imports" || c.type === "export_clause") {
-				// 容器节点（import 侧多包一层 named_imports）
-				for (const spec of c.children) {
-					if (
-						spec.type === "import_specifier" ||
-						spec.type === "export_specifier"
-					) {
-						readSpecifier(spec, module);
-					}
-				}
-			} else if (
-				c.type === "import_specifier" ||
-				c.type === "export_specifier"
-			) {
-				// export_clause 的说明符是直接子节点
-				readSpecifier(c, module);
-			}
-		}
-	};
-
-	const visit = (n: SyntaxNode): void => {
-		if (n.type === "import_statement") {
-			const src = n.childForFieldName("source");
-			if (src) {
-				const module = strip(src.text);
-				readClause(findChild(n, "import_clause"), module);
-			}
-		} else if (n.type === "export_statement") {
-			const src = n.childForFieldName("source");
-			if (src) {
-				const module = strip(src.text);
-				// export * as ns from "./x"：命名空间再导出，绑定 local=ns（tree-sitter 包在 namespace_export 节点里）
-				const nsexp = n.children.find((c) => c.type === "namespace_export");
-				if (nsexp) {
-					const nsNode = nsexp.children.find(
-						(c) => c.type === "identifier" || c.type === "property_identifier",
-					);
-					if (nsNode) out.push({ local: nsNode.text, module, imported: null });
-				} else if (n.children.some((c) => c.type === "*")) {
-					out.push({ local: "*", module, imported: "*" });
-				}
-				// export { a, b as c } from "./x"
-				readClause(findChild(n, "export_clause"), module);
-			}
-		} else if (n.type === "variable_declarator") {
-			// CommonJS: const x = require("./m") / const { go, run: renamed } = require("./m")
-			const value = n.childForFieldName("value");
-			const nameNode = n.childForFieldName("name") ?? n.children[0];
-			if (value && value.type === "call_expression" && nameNode) {
-				const fn = value.childForFieldName("function");
-				if (fn && fn.text === "require") {
-					const args = value.childForFieldName("arguments");
-					const str = args?.children.find((c) => c.type === "string");
-					if (str) {
-						const module = strip(str.text);
-						if (nameNode.type === "identifier") {
-							out.push({ local: nameNode.text, module, imported: null });
-						} else if (nameNode.type === "object_pattern") {
-							// 解构绑定：{go} → from-import 语义（local=go, imported=go）；{go: run} 重命名同源
-							for (const prop of nameNode.children) {
-								if (prop.type === "shorthand_property_identifier_pattern") {
-									out.push({ local: prop.text, module, imported: prop.text });
-								} else if (prop.type === "pair_pattern") {
-									const key = prop.childForFieldName("key") ?? prop.children[0];
-									const val =
-										prop.childForFieldName("value") ?? prop.children[1];
-									if (
-										key &&
-										val &&
-										(val.type === "identifier" ||
-											val.type === "property_identifier")
-									) {
-										out.push({ local: val.text, module, imported: key.text });
-									}
-								}
-							}
-						}
-					}
-				}
-			}
-		}
-		for (const c of n.children) visit(c);
-	};
-	visit(root);
-	return out;
-}
-
-function findChild(n: SyntaxNode, type: string): SyntaxNode | null {
-	for (const c of n.children) if (c.type === type) return c;
-	return null;
-}
+export const extractEsmImports = makeQueryImportExtractor("typescript");
 
 /** TS/JS 共享的相对模块解析。 */
 export function resolveEsmModule(
@@ -135,8 +16,7 @@ export function resolveEsmModule(
 	extensions: readonly string[],
 ): string | null {
 	if (!module.startsWith(".")) return null; // 外部包
-	const posix = (p: string): string => p.replace(/\\/g, "/");
-	const base = posix(normalize(join(dirname(fromFile), module)));
+		const base = posix(normalize(join(dirname(fromFile), module)));
 	const candidates: string[] = [base]; // 带扩展名说明符：./b.js 直接命中（不再生成 b.js.js）
 	for (const ext of extensions) candidates.push(base + ext);
 	for (const ext of extensions)

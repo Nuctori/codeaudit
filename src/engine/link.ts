@@ -46,6 +46,15 @@ interface FileIndex {
 }
 
 /** 迭代39：类层次上下文（import 解析通道复用 resolveClassMember 的参数束）。 */
+interface LinkContext {
+	readonly files: ReadonlyMap<string, FileIndex>;
+	readonly projectFiles: ReadonlySet<string>;
+	readonly resolveSymbol: (file: string, name: string, depth: number) => string | null;
+	readonly resolveMod: (pack: LangPack, module: string, fromFile: string) => string | null;
+	readonly hctx: HierarchyCtx;
+	readonly staticInitKey: ReadonlyMap<string, string[]>;
+}
+
 interface HierarchyCtx {
 	globalClasses: ReadonlyMap<
 		string,
@@ -354,24 +363,27 @@ export function link(
 				return false;
 			};
 
-			for (const call of rc.calls) {
-				// 迭代33 TP4：效应表记账按语言分桶（pack 前缀键）——classifyUsage 按 pack 过滤，
-				// 消除"5 个 pack 行输出同一数据"的误导（纯 C# 语料下 python 行显示 37292 咨询未中）。
-				const pk = fi.pack.name;
-				resolveCall(
-					call,
-					rc,
-					fi,
-					files,
-					projectFiles,
-					resolveSymbol,
-					resolveMod,
+			const linkCtx: LinkContext = {
+				files,
+				projectFiles,
+				resolveSymbol,
+				resolveMod,
+				hctx: {
 					globalClasses,
 					superMap,
 					hasSubclass,
 					langHasDynamicExtends,
 					virtualMembers,
-					staticInitKey,
+				},
+				staticInitKey,
+			};
+			for (const call of rc.calls) {
+				const pk = fi.pack.name;
+				resolveCall(
+					call,
+					rc,
+					fi,
+					linkCtx,
 					{
 						addEdge: (k) => calls.add(k),
 						addEffect: (e) => direct.add(e),
@@ -1506,34 +1518,18 @@ function resolveCall(
 	call: RawCall,
 	caller: RawChunk,
 	fi: FileIndex,
-	files: ReadonlyMap<string, FileIndex>,
-	projectFiles: ReadonlySet<string>,
-	resolveSymbol: (file: string, name: string, depth: number) => string | null,
-	resolveMod: (
-		pack: LangPack,
-		module: string,
-		fromFile: string,
-	) => string | null,
-	globalClasses: ReadonlyMap<
-		string,
-		{ file: string; key: string; lang: string }[]
-	>,
-	superMap: ReadonlyMap<string, ReadonlySet<string>>,
-	hasSubclass: ReadonlySet<string>,
-	langHasDynamicExtends: ReadonlySet<string>,
-	virtualMembers: ReadonlyMap<string, ReadonlySet<string>>,
-	staticInitKey: ReadonlyMap<string, string[]>,
+	ctx: LinkContext,
 	sink: Sink,
 ): void {
 	const pack = fi.pack;
-	// 迭代39 B9：import 通道的类层次参数束
-	const hctx: HierarchyCtx = {
+	const { files, projectFiles, resolveSymbol, resolveMod, hctx, staticInitKey } = ctx;
+	const {
 		globalClasses,
 		superMap,
 		hasSubclass,
 		langHasDynamicExtends,
 		virtualMembers,
-	};
+	} = hctx;
 
 	// 0.5 构造调用（迭代33 C1：new X(...) 构造器建模——C# object_creation_expression 产 ctor 标记）。
 	// 规则/优先级细节见 resolveCtorCall（迭代40 C1 拆分）。

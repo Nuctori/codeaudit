@@ -276,6 +276,7 @@ export async function scan(opts: ScanOptions): Promise<ScanReport> {
 	const sortedFiles = [...fileMap.entries()].sort((a, b) =>
 		compareCodepoints(a[0], b[0]),
 	);
+	try {
 	for (const [file, pack] of sortedFiles) {
 		// 超限文件跳过（防 OOM）
 		try {
@@ -351,6 +352,9 @@ export async function scan(opts: ScanOptions): Promise<ScanReport> {
 			for (const l of lines) if (l < minLine) minLine = l;
 			parseErrFiles.set(file, minLine);
 		} else nextCache.files[file] = { contentHash, facts: f };
+	}
+	} finally {
+		for (const ex of extractors.values()) ex.dispose();
 	}
 
 	if (opts.useCache && cachePath && opts.cacheDir) {

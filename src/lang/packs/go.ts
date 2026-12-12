@@ -1,10 +1,11 @@
+import { posix } from "../../core/path";
+import { makeQueryImportExtractor } from "../ts-query";
 import type { SyntaxNode } from "../pack";
 import type { LangPack, RawImport } from "../pack";
 import type { Effect } from "../../core/types";
 import { dirname, join, normalize } from "node:path";
 
 /** 统一 / 分隔（projectFiles 在 discoverFiles 已是 / 分隔；Windows 候选路径需同款）。 */
-const posix = (p: string): string => p.replace(/\\/g, "/");
 
 /**
  * Go 语言包（种子版——真实项目 hugo 驱动迭代，迭代 19 C# 同款模式）。
@@ -407,37 +408,7 @@ export const goPack: LangPack = {
 	complexityOps: ["&&", "||"],
 	frameworkIo: {},
 
-	extractImports(root: SyntaxNode): RawImport[] {
-		const out: RawImport[] = [];
-		const findSpecs = (n: SyntaxNode): SyntaxNode[] => {
-			// import_spec 可被 import_spec_list 包装（多导入形态，dump 实证）
-			if (n.type === "import_spec") return [n];
-			const found: SyntaxNode[] = [];
-			for (const c of n.children) found.push(...findSpecs(c));
-			return found;
-		};
-		const visit = (n: SyntaxNode): void => {
-			if (n.type === "import_declaration") {
-				for (const spec of findSpecs(n)) {
-					const name = spec.childForFieldName("name");
-					const path = spec.childForFieldName("path");
-					if (!path) continue;
-					const module = path.text.replace(/^["']|["']$/g, "");
-					if (!name) {
-						// 无别名：包名 = 导入路径末段（"net/http" → http；"x/y/v2" → y）
-						const local = module.slice(module.lastIndexOf("/") + 1);
-						out.push({ local, module, imported: null });
-					} else if (name.type === "package_identifier") {
-						out.push({ local: name.text, module, imported: null });
-					}
-					// dot（. "strings"）与 blank（_ "embed"）导入：不绑定局部名
-				}
-			}
-			for (const c of n.children) visit(c);
-		};
-		visit(root);
-		return out;
-	},
+	extractImports: makeQueryImportExtractor("go"),
 
 	resolveModule(
 		module: string,

@@ -1,3 +1,4 @@
+import { makeQueryImportExtractor } from "../ts-query";
 import type { SyntaxNode, RawImport } from "../pack";
 import type { LangPack } from "../pack";
 import type { Effect } from "../../core/types";
@@ -1061,43 +1062,7 @@ const pureModules = new Set<string>([
 	"System.Numerics",
 ]);
 
-export function extractCSharpImports(root: SyntaxNode): RawImport[] {
-	// C# using 不绑定 local（成员可见非名绑定）——只处理 using 别名（using File = System.IO.File）
-	const out: RawImport[] = [];
-	const visit = (n: SyntaxNode): void => {
-		if (n.type === "using_directive" || n.type === "using_declaration") {
-			const name =
-				n.childForFieldName("name") ??
-				n.children.find(
-					(c) => c.type === "identifier" || c.type === "qualified_name",
-				);
-			// using X = Y：别名绑定 → 本地名 X 指向模块 Y（调用 X.fn 走 effectFromModule(Y, fn)）
-			// 迭代46（ct-adversarial6 law:minimality）：grammar 实证别名形状 = name_equals 包裹
-			// "X ="（children 无顶层 "="）——原 "=" 直查死机制（别名永不注册 → new Uri() 走
-			// pureCtor 假纯洞；extractCSharpImports 零消费者测试）。name_equals 无 name 字段
-			// （探针实证）→ 首具名子 = 别名。
-			const eqIdx = n.children.findIndex(
-				(c) => c.type === "name_equals" || c.text === "=",
-			);
-			if (eqIdx !== -1) {
-				const eq = n.children[eqIdx]!;
-				const alias =
-					eq.type === "name_equals"
-						? (eq.childForFieldName("name") ??
-								eq.children.find((k) => k.isNamed))
-						: n.children[eqIdx - 1];
-				const target = n.children[eqIdx + 1];
-				if (alias && target) {
-					out.push({ local: alias.text, module: target.text, imported: null });
-				}
-			}
-			void name;
-		}
-		for (const c of n.children) visit(c);
-	};
-	visit(root);
-	return out;
-}
+export const extractCSharpImports = makeQueryImportExtractor("csharp");
 
 export const csharpPack: LangPack = {
 	name: "csharp",

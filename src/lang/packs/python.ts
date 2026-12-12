@@ -1,3 +1,5 @@
+import { posix } from "../../core/path";
+import { makeQueryImportExtractor } from "../ts-query";
 import type { SyntaxNode } from "../pack";
 import type { LangPack, RawImport } from "../pack";
 import type { Effect } from "../../core/types";
@@ -5,7 +7,6 @@ import { compareCodepoints } from "../../core/determinism";
 import { dirname, join, normalize } from "node:path";
 
 /** 统一 / 分隔（projectFiles 在 discoverFiles 已是 / 分隔；Windows 候选路径需同款）。 */
-const posix = (p: string): string => p.replace(/\\/g, "/");
 
 const impureBuiltins: Record<string, Effect> = {
 	open: "fs",
@@ -589,63 +590,7 @@ export const pythonPack: LangPack = {
 		self: ["client", "session", "http"],
 	},
 
-	extractImports(root: SyntaxNode): RawImport[] {
-		const out: RawImport[] = [];
-		const visit = (n: SyntaxNode): void => {
-			if (n.type === "import_statement") {
-				// import a.b / import a.b as c
-				for (const c of n.children) {
-					if (c.type === "dotted_name") {
-						// import a.b 绑定的名字是首段 a
-						out.push({
-							local: c.text.split(".")[0]!,
-							module: c.text,
-							imported: null,
-						});
-					} else if (c.type === "aliased_import") {
-						const mod = c.childForFieldName("name") ?? c.children[0];
-						const alias =
-							c.childForFieldName("alias") ?? c.children[c.children.length - 1];
-						if (mod && alias) {
-							out.push({ local: alias.text, module: mod.text, imported: null });
-						}
-					}
-				}
-			} else if (n.type === "import_from_statement") {
-				// from X import a, b as c / from .rel import a
-				let seenImportKw = false;
-				let module = "";
-				for (const c of n.children) {
-					if (c.type === "from") continue;
-					if (c.type === "import") {
-						seenImportKw = true;
-						continue;
-					}
-					if (!seenImportKw) {
-						if (c.type === "dotted_name" || c.type === "relative_import") {
-							module = c.text;
-						}
-						continue;
-					}
-					if (c.type === "dotted_name") {
-						out.push({ local: c.text, module, imported: c.text });
-					} else if (c.type === "aliased_import") {
-						const name = c.childForFieldName("name") ?? c.children[0];
-						const alias =
-							c.childForFieldName("alias") ?? c.children[c.children.length - 1];
-						if (name && alias) {
-							out.push({ local: alias.text, module, imported: name.text });
-						}
-					} else if (c.type === "wildcard_import" || c.text === "*") {
-						out.push({ local: "*", module, imported: "*" });
-					}
-				}
-			}
-			for (const c of n.children) visit(c);
-		};
-		visit(root);
-		return out;
-	},
+	extractImports: makeQueryImportExtractor("python"),
 
 	resolveModule(
 		module: string,
