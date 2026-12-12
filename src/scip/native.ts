@@ -51,7 +51,7 @@ export function nativeEvidence(path:string,m:Manifest,verified:ReadonlyMap<strin
   for(const row of flow.functions){validFunction(row);functions.push({...row,file})}
   for(const row of flow.possible){
    requireValid(row&&integer(row.line)&&row.line>0&&integer(row.column)&&row.column>0&&['interface','virtual'].includes(row.kind)&&label(row.target)&&Array.isArray(row.candidates)&&typeof row.truncated==='boolean');
-   for(const c of row.candidates)requireValid(c&&Object.hasOwn(m.files,c.file)&&integer(c.line)&&c.line>0&&label(c.name));
+   for(const c of row.candidates)requireValid(c&&typeof c.file==='string'&&Object.hasOwn(m.files,c.file)&&integer(c.line)&&c.line>0&&label(c.name));
    const candidates=row.candidates.filter(c=>verified.has(c.file));
    possible.push({...row,candidates,truncated:row.truncated||candidates.length!==row.candidates.length,file});
   }
