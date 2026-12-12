@@ -35,6 +35,9 @@ export function transferOf(step:Step,fn:Node,notes:Set<string>,declared:Set<stri
   if(boundaries.has(n.type)){notes.add('nested scope excluded');return}
   if(n.type==='identifier'||n.type==='shorthand_property_identifier'){
    const p=n.parent;
+   // A C# argument label names the destination parameter, not a caller variable.
+   if((p?.type==='name_colon'&&p.parent?.type==='argument')||
+      (p?.type==='argument'&&p.childForFieldName('name')?.id===n.id))return;
    if(p&&['member_access_expression','attribute','selector_expression'].includes(p.type)&&p.lastNamedChild?.id===n.id)return;
    uses.add(n.text);return;
   }

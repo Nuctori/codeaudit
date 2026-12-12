@@ -8,14 +8,17 @@ const {discoverFiles}=require('../../dist/engine/scan');
 const {defaultPacks}=require('../../dist');
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const {plan,describe,fingerprint}=require('./config.cjs');
-const argv=process.argv.slice(2),native=argv.at(-1)==='--native';
-if(native)argv.pop();
+const argv=process.argv.slice(2),native=argv.includes('--native');
+if(native)argv.splice(argv.indexOf('--native'),1);
+const at=argv.indexOf('--context'),context=at<0?null:argv.splice(at,2)[1];
 const [source,target,config,...extra]=argv;
 async function main(){
- if(!source||!target||extra.length||!target.endsWith('.scip'))throw Error('Usage: node scripts/roslyn/index.cjs <one-source-root> <new.scip> [config.json] [--native]');
+ if(!source||!target||extra.length||argv.some(x=>x.startsWith('--'))||(at>=0&&(!context||!config))||!target.endsWith('.scip'))throw Error('Usage: node scripts/roslyn/index.cjs <one-source-root> <new.scip> [config.json] [--native] [--context gaps.json]');
  const root=fs.realpathSync(source),out=path.resolve(target),manifest=out+'.sha256.json';
  if(fs.existsSync(out)||fs.existsSync(manifest)||(native&&fs.existsSync(out+'.native.json')))throw Error('Output or manifest already exists');
- const configBytes=config?fs.readFileSync(config):null;
+ const verify=()=>context?require('../context/index.cjs').verifyContext(root,config,context):undefined;
+  const checked=verify();
+  const configBytes=config?fs.readFileSync(config):null;
  const settings=configBytes?JSON.parse(configBytes.toString('utf8')):{};
  const files=[...discoverFiles(root,defaultPacks).keys()].filter(f=>f.endsWith('.cs')&&fs.statSync(path.join(root,f)).size<=10485760).sort();
  if(!files.length)throw Error('No C# inputs');
@@ -43,8 +46,8 @@ async function main(){
   const {IndexSchema,PositionEncoding,SymbolRole,SymbolInformation_Kind}=await import('@scip-code/scip');
   const hashes=Object.create(null),documents=[],nativeDocs=[];
   for(const line of fs.readFileSync(path.join(dir,'sites.ndjson'),'utf8').trimEnd().split('\n')){
-   const {file,sha:hash,occurrences,flow}=JSON.parse(line);
-   if(native){if(!flow)throw Error('Missing native evidence');nativeDocs.push({file,flow})}
+   const {file,sha:hash,occurrences,flow,inactive}=JSON.parse(line);
+   if(native){if(!flow)throw Error('Missing native evidence');nativeDocs.push({file,flow,inactive})}
    if(ordered[documents.length]!==file||sha(fs.readFileSync(path.join(root,file)))!==hash)throw Error('Source changed during indexing');
    hashes[file]=hash;
    const symbols=[];
@@ -58,6 +61,10 @@ async function main(){
   if(documents.length!==files.length)throw Error('Incomplete compiler output');
   const bytes=toBinary(IndexSchema,create(IndexSchema,{metadata:{toolInfo:{name:'codeaudit-roslyn',version:sdk}},documents}));
   const meta={version:1,index:sha(bytes),files:hashes,defines,sdk,assemblies,diagnostics,configSha256:configBytes?sha(configBytes):null,fingerprint:fingerprint(sdk,assemblies),references:references.map(f=>sha(fs.readFileSync(f)))};
+  if(checked){
+   if(checked.configSha256!==meta.configSha256||JSON.stringify(checked)!==JSON.stringify(verify()))throw Error('Project context changed during indexing');
+   meta.context=checked;
+  }
   const outputs=[{path:out,text:bytes}];
   if(native){
    const schema='codeaudit.native/1',producer=sha(JSON.stringify(['Program.cs','NativeFlow.cs'].map(name=>sha(fs.readFileSync(path.join(dir,name))))));

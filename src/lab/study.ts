@@ -13,9 +13,10 @@ import {programFlow} from './flow';
 import {compareLayers,frontier} from './cross';
 
 import {classifyOrigin,originSummary,type Evidence} from './origin';
+import {prepareProjection} from '../scip/projection';
 import {projectEvidence} from '../scip/project';
 import type {FlowOptions} from './flow';
-export interface StudyOptions { scip?:string; limit?:number; flow?:FlowOptions; roslynConfig?:string;native?:string;inter?:boolean|'deep' }
+export interface StudyOptions { scip?:string; limit?:number; flow?:FlowOptions; roslynConfig?:string;native?:string;context?:string;conditional?:boolean;inter?:boolean|'deep' }
 /** Guard multi-pass evidence joins against a work tree edited mid-study. */
 function sourceStamp(root:string,origins?:Map<string,Evidence>){
  const h=createHash('sha256');
@@ -58,7 +59,13 @@ export async function study(directory:string,options:StudyOptions={}){
  const labels=new Map<string,Evidence>();
  const stamp=sourceStamp(root,labels);
  const {history,window}=revisions(root,limit);
- const report=await scanProject(root,{scip:options.scip,useCache:false});
+ if(options.context&&(!options.roslynConfig||!options.scip))throw Error('--context 需要 --scip 与 --roslyn-config');
+ const verifyContext=():{mode:string;files:number;assemblies:number;gaps:number;sourceFingerprint:string;projectFingerprint:string;configSha256:string}|undefined=>
+  options.context?require('../../scripts/context/index.cjs').verifyContext(root,options.roslynConfig,options.context):undefined;
+ const context=verifyContext();
+ const projection=options.conditional?prepareProjection(options.scip,options.native,options.roslynConfig):undefined;
+ const run=<T>(fn:()=>T)=>projection?projection.run(fn):fn();
+ const report=await run(()=>scanProject(root,{scip:options.scip,useCache:false}));
  const meta=report.stats.semantic!;
  const ir=await buildIR(root,report,options.scip);
  const graph=architecture(report);
@@ -69,11 +76,14 @@ export async function study(directory:string,options:StudyOptions={}){
  if(calls.size!==edges.length||edges.some(e=>!calls.has(edgeId(e.caller,e.callee,e.range)))||ir.verifiedFiles.length!==meta.matched)
   throw Error('调用与索引快照不一致，已中止报告生成。请重新核验同一份索引及源码。');
  const verified=new Set(ir.verifiedFiles);
- const project=projectEvidence(meta,options.scip,options.roslynConfig,edges,options.native);
- const flow=await programFlow(root,report,{accessors:true,...options.flow});
- const inter=options.inter?await (await import('./inter.js')).interFlow(root,report,flow,options.inter==='deep'):null;
+ const project=projectEvidence(meta,options.scip,options.roslynConfig,edges,options.native,context);
+ const flow=await run(()=>programFlow(root,report,{accessors:true,...options.flow}));
+ const inter=options.inter?await run(async()=>(await import('./inter.js')).interFlow(root,report,flow,options.inter==='deep')):null;
  const changes=await mining(root,report,window);
  if(sourceStamp(root)!==stamp)throw Error('分析期间源码发生变化，已中止跨快照关联，请重试。');
+ const conditional=projection?.verify(project?.native?.digest);
+ if(conditional?.files.some(f=>!verified.has(f)))throw Error('条件编译投影缺少索引见证');
+ if(context&&JSON.stringify(context)!==JSON.stringify(verifyContext()))throw Error('分析期间工程上下文发生变化');
  const symbols=report.verdicts.map(({chunk:c,effects,chainPath,throwsTypes})=>({
   key:c.key,file:c.file,line:c.line,end:c.endLine,name:c.name,kind:c.kind??'unknown',
   complexity:c.complexity??null,nesting:c.nesting,parseError:!!c.parseError,
@@ -103,12 +113,12 @@ export async function study(directory:string,options:StudyOptions={}){
  const commits=window.map(({sha,date,changes})=>({sha,date,count:changes.length}));
  const {pairs:_pairs,...evolution}=changes;
  const limitations=[...new Set([...meta.warnings,...ir.limitations,...graph.limitations,...flow.limitations,...changes.limitations,...(inter?.limitations??[]),
-   ...(project?.native?['Roslyn 控制流按原生执行体统计；候选派发限同程序集，非真实运行轨迹。',...project.native.limitations]:[]),
+   ...(project?.native?['Roslyn 控制流按原生执行体统计；候选派发限当前程序集与显式直接源码引用，非真实运行轨迹。',...project.native.limitations]:[]),
    '部分 C# 条件写入由双语法区间见证；通用语句流不展开隐式空值短路，写入不代表必然执行。',
    'C# 扩展块仅在接收者与成员边界均可核验时按原始范围投影，不是完整语言或运行时证明。',
    '来源是文件路径或首部标记的推断，不是人工标签。路径包含历史记录；未度量项不计入分层前沿。',
   ...(window.length?['静态事实取当前工作区，修改次数取提交历史；同路径不保证同一逻辑实体。']:['没有可用的相邻提交对比，演化不可评估。'])])];
  return {schema:'codeaudit.study/1',snapshot:{...meta,stamp,history,scanned:report.stats.files,parseErrors:report.stats.parseErrors,skipped:report.stats.skippedFiles},
-  hotspots,origins,project,inter,symbols,edges,ir,graph,flow,evolution,pairs,commits,limitations};
+  hotspots,origins,project,context,conditional,inter,symbols,edges,ir,graph,flow,evolution,pairs,commits,limitations};
 }
 export type Study=Awaited<ReturnType<typeof study>>;

@@ -13,10 +13,10 @@ function counts(value:unknown,keys:RegExp){
  return Object.fromEntries(Object.entries(value).filter(([key,n])=>keys.test(key)&&Number.isSafeInteger(n)&&n>=0)) as Record<string,number>;
 }
 /** Untrusted sidecars supply only labels/counts. Read dependencies solely via an explicit local config. */
-export function projectEvidence(status:SemanticStatus,index:string|undefined,config:string|undefined,edges:readonly {from:string;to:string}[],native?:string){
+export function projectEvidence(status:SemanticStatus,index:string|undefined,config:string|undefined,edges:readonly {from:string;to:string}[],native?:string,context?:unknown){
  const witness=scanWitness(status);
  if(!index||!witness||status.tool!=='codeaudit-roslyn'){
-  if(config||native)throw Error('显式配置需要有效的 Roslyn 索引');
+  if(config||native||context)throw Error('显式配置需要有效的 Roslyn 索引');
   return null;
  }
  const path=index+'.sha256.json';
@@ -54,6 +54,7 @@ export function projectEvidence(status:SemanticStatus,index:string|undefined,con
   const key=JSON.stringify([from,to]),row=links.get(key)??{from,to,sites:0};row.sites++;links.set(key,row);
  }
  if(native&&m.configSha256&&!config)throw Error('原生证据须提供对应 --roslyn-config');
+ if((context||m.context)&&JSON.stringify(context)!==JSON.stringify(m.context))throw Error('工程上下文与索引不一致，请提供同次 --context 与 --roslyn-config');
  const diag=m.diagnostics;
  return {...(native?{native:nativeEvidence(native,m,witness.verified)}:{}),sdk:m.sdk,fingerprint:m.fingerprint,configChecked:!!config,
   assemblies:units.map(u=>({name:u.name,files:u.files.filter(f=>owners.has(f)).length,indexedFiles:u.files.length,projectReferences:u.projectReferences})),

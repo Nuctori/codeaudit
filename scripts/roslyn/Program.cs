@@ -134,7 +134,13 @@ void Generate(StreamWriter output) {
             }
 #if CODEAUDIT_NATIVE
             var flow=NativeFlow.Analyze(compilation,tree,model);
-            output.WriteLine(JsonSerializer.Serialize(new {file=tree.FilePath,sha=sources[tree.FilePath],occurrences,flow}));
+            // Preserve UTF-16 positions; never export disabled source text.
+            var inactive=tree.GetRoot().DescendantTrivia()
+                .Where(t=>t.IsKind(SyntaxKind.DisabledTextTrivia)||t.IsKind(SyntaxKind.IfDirectiveTrivia)||
+                    t.IsKind(SyntaxKind.ElifDirectiveTrivia)||t.IsKind(SyntaxKind.ElseDirectiveTrivia)||t.IsKind(SyntaxKind.EndIfDirectiveTrivia))
+                .Select(t=>new[]{t.FullSpan.Start,t.FullSpan.End}).ToArray();
+            if(inactive.Length>0&&tree.GetDiagnostics().Any(d=>d.Severity==DiagnosticSeverity.Error))inactive=Array.Empty<int[]>();
+            output.WriteLine(JsonSerializer.Serialize(new {file=tree.FilePath,sha=sources[tree.FilePath],occurrences,flow,inactive}));
 #else
             output.WriteLine(JsonSerializer.Serialize(new {file=tree.FilePath,sha=sources[tree.FilePath],occurrences}));
 #endif

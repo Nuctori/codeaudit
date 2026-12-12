@@ -26,10 +26,19 @@ static class NativeFlow {
         readonly Dictionary<ISymbol,Dictionary<ISymbol,Resolution>> cache=new(Same);
         int links, cached;
         bool incomplete;
+        readonly HashSet<IAssemblySymbol> visible=new(Same);
+        public bool Includes(IAssemblySymbol assembly)=>visible.Contains(assembly);
         public Hierarchy(CSharpCompilation compilation){
             int visited=0;
             var queue=new Queue<INamespaceOrTypeSymbol>();
+            visible.Add(compilation.Assembly);
             queue.Enqueue(compilation.Assembly.GlobalNamespace);
+            // Use symbols in this caller's compilation, not the source compilation's own
+            // view of the world. Never walk its transitive references or runtime metadata.
+            foreach(var project in compilation.References.OfType<CompilationReference>()){
+                if(compilation.GetAssemblyOrModuleSymbol(project) is IAssemblySymbol source&&visible.Add(source))
+                    queue.Enqueue(source.GlobalNamespace);
+            }
             while(queue.TryDequeue(out var scope)){
                 var members=scope is INamespaceSymbol ns?ns.GetMembers():scope.GetTypeMembers().Cast<INamespaceOrTypeSymbol>();
                 foreach(var member in members){
@@ -61,7 +70,7 @@ static class NativeFlow {
                 if(budget--<=0){truncated=true;break;}
                 if(!type.IsAbstract&&type.TypeKind is TypeKind.Class or TypeKind.Struct){
                     var method=Implementation(type,target,receiver,ref budget,ref truncated);
-                    if(method!=null&&!method.IsAbstract&&method.DeclaringSyntaxReferences.Length==1){
+                    if(method!=null&&!method.IsAbstract&&Includes(method.ContainingAssembly)&&method.DeclaringSyntaxReferences.Length==1){
                         var decl=method.DeclaringSyntaxReferences[0];
                         if(decl.GetSyntax() is MethodDeclarationSyntax m&&SafeFile(decl.SyntaxTree.FilePath)){
                             var at=m.Identifier.GetLocation().GetLineSpan().StartLinePosition;
@@ -131,37 +140,82 @@ static class NativeFlow {
             while(lo<hi){int mid=lo+(hi-lo)/2;if(spans[mid].Start<=node.Span.End)lo=mid+1;else hi=mid;}
             return node.ContainsDiagnostics||lo>0&&ends[lo-1]>=node.Span.Start;
         }
+        // Child CFGs must come from their parent graph. Creating a CFG directly from
+        // a local function or lambda operation would violate Roslyn's root invariant.
+        var seenBodies=new HashSet<(int start,int length)>();
+        bool Eligible(SyntaxNode node,int depth){
+            if(!seenBodies.Add((node.SpanStart,node.Span.Length)))return false;
+            if(++bodies>MaxBodies||blocksLeft<2||node.Span.Length>MaxLength||depth>32){truncated=true;skipped++;notes.Add("body budget");return false;}
+            if(Invalid(node)){skipped++;notes.Add("body diagnostic");return false;}
+            return true;
+        }
+        void Emit(ControlFlowGraph? graph,SyntaxNode node,string name,string role,int depth){
+            if(graph==null){skipped++;notes.Add("unsupported body");return;}
+            if(graph.Blocks.Length>blocksLeft){truncated=true;skipped++;notes.Add("block budget");return;}
+            blocksLeft-=graph.Blocks.Length;
+            var edges=new List<object>();
+            foreach(var b in graph.Blocks){
+                void Add(ControlFlowBranch? edge,string branch){
+                    if(edge!=null)edges.Add(new {from=b.Ordinal,to=edge.Destination?.Ordinal,kind=edge.Semantics.ToString(),branch});
+                }
+                Add(b.FallThroughSuccessor,"fallthrough");Add(b.ConditionalSuccessor,"conditional");
+            }
+            var blocks=graph.Blocks.Select(b=>new {id=b.Ordinal,kind=b.Kind.ToString(),reachable=b.IsReachable,
+                condition=b.ConditionKind.ToString(),operations=b.Operations.Length}).ToArray();
+            var pos=tree.GetLineSpan(node.Span).StartLinePosition;
+            functions.Add(new {name,role,line=pos.Line+1,column=pos.Character+1,blocks,edges});
+            foreach(var local in graph.LocalFunctions){
+                if(local.DeclaringSyntaxReferences.Length!=1||local.DeclaringSyntaxReferences[0].GetSyntax() is not LocalFunctionStatementSyntax syntax||
+                   syntax.Body==null&&syntax.ExpressionBody==null)continue;
+                if(Eligible(syntax,depth+1))Emit(graph.GetLocalFunctionControlFlowGraph(local),syntax,Name(local),"local",depth+1);
+            }
+            foreach(var block in graph.Blocks){
+                foreach(var root in block.Operations.Append(block.BranchValue)){
+                    if(root==null)continue;
+                    foreach(var child in root.DescendantsAndSelf().OfType<IFlowAnonymousFunctionOperation>()){
+                        var syntax=child.Syntax;
+                        if(syntax is not AnonymousFunctionExpressionSyntax||!Eligible(syntax,depth+1))continue;
+                        var location=tree.GetLineSpan(syntax.Span).StartLinePosition;
+                        var label=$"{child.Symbol.ContainingType.Name}.lambda@{location.Line+1}:{location.Character+1}";
+                        Emit(graph.GetAnonymousFunctionControlFlowGraph(child),syntax,label,"lambda",depth+1);
+                    }
+                }
+            }
+        }
         foreach(var node in tree.GetRoot().DescendantNodes()){
             if(node is BaseMethodDeclarationSyntax or AccessorDeclarationSyntax){
                 if(node is BaseMethodDeclarationSyntax {Body:null,ExpressionBody:null} or AccessorDeclarationSyntax {Body:null,ExpressionBody:null})continue;
-                if(++bodies>MaxBodies||blocksLeft<2||node.Span.Length>MaxLength){truncated=true;skipped++;notes.Add("body budget");continue;}
-                if(Invalid(node)){skipped++;notes.Add("body diagnostic");continue;}
+                if(!Eligible(node,0))continue;
                 if(model.GetDeclaredSymbol(node) is not IMethodSymbol symbol){skipped++;notes.Add("missing method symbol");continue;}
-                var graph=ControlFlowGraph.Create(node,model);
-                if(graph==null){skipped++;notes.Add("unsupported body");continue;}
-                if(graph.Blocks.Length>blocksLeft){truncated=true;skipped++;notes.Add("block budget");continue;}
-                blocksLeft-=graph.Blocks.Length;
-                var edges=new List<object>();
-                foreach(var b in graph.Blocks){
-                    void Add(ControlFlowBranch? edge,string branch){
-                        if(edge!=null)edges.Add(new {from=b.Ordinal,to=edge.Destination?.Ordinal,kind=edge.Semantics.ToString(),branch});
-                    }
-                    Add(b.FallThroughSuccessor,"fallthrough");Add(b.ConditionalSuccessor,"conditional");
-                }
-                var blocks=graph.Blocks.Select(b=>new {id=b.Ordinal,kind=b.Kind.ToString(),reachable=b.IsReachable,
-                    condition=b.ConditionKind.ToString(),operations=b.Operations.Length}).ToArray();
-                var pos=tree.GetLineSpan(node.Span).StartLinePosition;
-                functions.Add(new {name=Name(symbol),line=pos.Line+1,column=pos.Character+1,blocks,edges});
+                Emit(ControlFlowGraph.Create(node,model),node,Name(symbol),node is AccessorDeclarationSyntax?"accessor":"method",0);
+            }else if(node is ArrowExpressionClauseSyntax {Parent:PropertyDeclarationSyntax or IndexerDeclarationSyntax}){
+                if(!Eligible(node,0))continue;
+                if(model.GetDeclaredSymbol(node.Parent) is not IPropertySymbol {GetMethod:IMethodSymbol getter}){skipped++;notes.Add("missing getter");continue;}
+                Emit(ControlFlowGraph.Create(node,model),node,Name(getter),"property",0);
+            }else if(node is EqualsValueClauseSyntax {Parent:PropertyDeclarationSyntax or VariableDeclaratorSyntax {Parent.Parent:BaseFieldDeclarationSyntax}}){
+                var member=model.GetDeclaredSymbol(node.Parent);
+                if(member is IFieldSymbol {IsConst:true})continue;
+                if(!Eligible(node,0))continue;
+                if(member is not (IFieldSymbol or IPropertySymbol or IEventSymbol)){skipped++;notes.Add("missing initializer symbol");continue;}
+                var operation=model.GetOperation(node);
+                var graph=operation switch {
+                    IFieldInitializerOperation {Parent:null} field=>ControlFlowGraph.Create(field),
+                    IPropertyInitializerOperation {Parent:null} property=>ControlFlowGraph.Create(property),
+                    _=>null
+                };
+                Emit(graph,node,member.ContainingType.Name+"."+member.Name,"initializer",0);
             }
             if(node is not InvocationExpressionSyntax call)continue;
             if(possible.Count>=MaxSites||visits<=0){truncated=true;notes.Add("dispatch budget");continue;}
             if(Invalid(call)||model.GetOperation(call) is not IInvocationOperation op||!op.IsVirtual||op.TargetMethod.IsSealed||op.TargetMethod.MethodKind==MethodKind.DelegateInvoke)continue;
             var target=op.TargetMethod;
             if(op.Instance?.Type is not INamedTypeSymbol receiver){notes.Add("unsupported receiver");continue;}
-            if(!Same.Equals(target.ContainingAssembly,compilation.Assembly)){notes.Add("dispatch outside assembly");continue;}
+            if(target.DeclaringSyntaxReferences.Length!=1){notes.Add("dispatch outside source references");continue;}
+            var hierarchy=Hierarchies.GetValue(compilation,c=>new Hierarchy(c));
+            if(!hierarchy.Includes(target.ContainingAssembly)||!hierarchy.Includes(receiver.ContainingAssembly)){notes.Add("dispatch outside source references");continue;}
             var site=call.Expression switch {MemberAccessExpressionSyntax m=>m.Name,MemberBindingExpressionSyntax b=>b.Name,_=>call.Expression};
             var at=tree.GetLineSpan(site.Span).StartLinePosition;
-            var answer=Hierarchies.GetValue(compilation,c=>new Hierarchy(c)).Resolve(target,receiver,ref visits);
+            var answer=hierarchy.Resolve(target,receiver,ref visits);
             if(answer.truncated){truncated=true;notes.Add("candidate budget");}
             possible.Add(new {line=at.Line+1,column=at.Character+1,kind=target.ContainingType.TypeKind==TypeKind.Interface?"interface":"virtual",
                 target=Name(target),candidates=answer.candidates,truncated=answer.truncated});

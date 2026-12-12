@@ -47,7 +47,7 @@ it('isolates identical accessor blocks in the cache and skips the whole property
  const cold=await programFlow(dir,report,options);
  expect(cold.functions).toHaveLength(1);expect(cold.coverage.bodies).toBe(2);
  const files=readdirSync(cacheDir);expect(files).toHaveLength(2);
- expect(files.every(f=>f.startsWith('flow-v2-'))).toBe(true);
+ expect(files.every(f=>f.startsWith('flow-v3-'))).toBe(true);
  for(const f of files)expect(readFileSync(join(cacheDir,f),'utf8')).not.toContain('set=>x=value');
  expect(await programFlow(dir,report,options)).toEqual(cold);
  const tight=await programFlow(dir,report,{...options,maxBlocks:5});

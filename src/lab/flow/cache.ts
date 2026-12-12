@@ -9,7 +9,7 @@ import {MAX_BLOCKS,type Role} from './cfg';
 export type Solved=ReturnType<typeof solve>&{limitations:string[]};
 const digest=(text:string)=>createHash('sha256').update(text).digest('hex');
 const ENTRY_BYTES=2*1024*1024;
-const version='flow-v2';
+const version='flow-v3';
 const prefix=version+'-';
 
 /** Optional trusted local cache; checksum detects damaged entries, not malicious writers. */

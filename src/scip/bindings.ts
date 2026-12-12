@@ -8,7 +8,7 @@ import {decodeIndex,toUtf16,type Document,type Index} from './decode';
 
 /** Private witnesses for this in-memory scan, never copied into a report. */
 // files covers the entire content-checked Roslyn compilation; verified is the syntax-safe subset.
-type Witness={verifyCall(file:string,target:string,symbol:string,range:readonly number[]):boolean;sha256:string;verified:ReadonlyMap<string,string>;files:ReadonlyMap<string,string>;names:ReadonlyMap<string,string|null>};
+type Witness={roslyn:boolean;verifyCall(file:string,target:string,symbol:string,range:readonly number[]):boolean;sha256:string;verified:ReadonlyMap<string,string>;files:ReadonlyMap<string,string>;names:ReadonlyMap<string,string|null>};
 const witnesses=new WeakMap<SemanticStatus,Witness>();
 export function scanWitness(status:SemanticStatus){return witnesses.get(status)}
 
@@ -109,7 +109,7 @@ export async function bindings(path:string|undefined,files:readonly RawFileFacts
    const original=confirmed.get(position(file,range));
    return !!original&&original.target===target&&original.symbol===symbol;
   }
-  witnesses.set(semantic,{sha256:index.sha256,files:inventory,verified,names,verifyCall});
+  witnesses.set(semantic,{roslyn:index.tool==='codeaudit-roslyn',sha256:index.sha256,files:inventory,verified,names,verifyCall});
   function bind(file:string,_chunk:RawChunk,call:RawCall):ScipEdge|undefined {
    if(call.prop||!call.callRange)return;
    const key=position(file,call.callRange),id=refs.get(key);

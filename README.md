@@ -36,16 +36,20 @@ node dist/cli.js study ./snapshot --scip ./assemblies.scip --roslyn-config ./ass
 
 ~~~sh
 node scripts/context/index.cjs ./snapshot ./units.json ./gaps.json --mode unity
-# 先核对 gaps 与配置，必要时补全可信本机引用。也可手工创建配置。
-node scripts/roslyn/index.cjs ./snapshot ./calls.scip ./units.json --native
-node dist/cli.js study ./snapshot --scip ./calls.scip --roslyn-config ./units.json --native ./calls.scip.native.json --inter-deep --flow-files 3000 --flow-functions 30000 --flow-blocks 300000 --html ./review.html
+# 先核对工程缺口。若需手工改写配置，另存并省略两处 --context，不冒充自动复核。
+node scripts/context/index.cjs --verify ./snapshot ./units.json ./gaps.json
+node scripts/roslyn/index.cjs ./snapshot ./calls.scip ./units.json --native --context ./gaps.json
+node dist/cli.js study ./snapshot --scip ./calls.scip --roslyn-config ./units.json --native ./calls.scip.native.json --context ./gaps.json --conditional --inter-deep --flow-files 3000 --flow-functions 30000 --flow-blocks 300000 --html ./review.html
 ~~~
 
 - [工程提取](scripts/context/README.md)：仅静态解析支持的 csproj 和 Unity asmdef/asmref 子集；两个输出位于扫描根外。文件归属、循环或项目引用无法证明时只出缺口清单。不能替代 Unity、MSBuild 条件求值、NuGet 或源生成器。
-- 索引器 --native 额外输出 Roslyn CFG 与同程序集虚方法/接口候选。study 仅从显式 --native 路径读取；须同时传同次索引、生成时使用的配置。核对源、程序集、索引、旁路、生产器版本，SDK 为生成记录。文件漂移或换版本请重新生成。哈希验证一致性，不证明发布者可信。
+- 索引器 --native 额外输出 Roslyn CFG 与当前程序集及显式直接源码引用内的虚方法/接口候选。study 仅从显式 --native 路径读取；须同时传同次索引、生成时使用的配置。核对源、程序集、索引、旁路、生产器版本，SDK 为生成记录。文件漂移或换版本请重新生成。哈希验证一致性，不证明发布者可信。
+- --context 针对自动生成的配置和缺口报告。索引生成及 study 均复核工程和源码快照，任一漂移需重新提取、生成并核对。复核通过不代表缺口为零。
+- --conditional 需显式提供 --scip、--native 和 --roslyn-config。仅对默认前端解析失败且 Roslyn 无语法错误的 C# 文件重试；以空格遮蔽条件指令和非活动区间，保留 UTF-16 坐标和换行。报告 conditional.files 列出按指定配置恢复的文件。其他文件不改写，Git 历史仍按原文分析。不同配置结论不得混用，缺少可信编译环境时不要指定该开关。
+- 原生执行体包括方法、访问器、表达式属性、非 const 初始化器、局部函数与匿名函数；受父体诊断和预算影响，不与通用声明覆盖分母互换。
 - 编译器图按独立执行体计，块号与通用语句图不共用；候选派发不增加 CALLS 或效应，未观测到实现不代表不存在。含错误诊断、超预算或不支持的执行体会被排除或截断；非完整异常展开、实例化分析或动态追踪。
-- study 默认分别呈现属性初始化器和 get/set/init；效应摘要是整个声明的结果。部分 C# 条件写入由双语法核验，通用图不推断必然写入。原始 programFlow API 通过 accessors:true 选择多体。缓存 flow-v2 与旧缓存隔离。
-- --inter 只投影已核验且可以匹配 CFG 的简单位置参数或返回值；不添加调用。--inter-deep 扩大到 4096 文件、128 MiB、10 万站点、10 万关系和 4096 个切片种子；切片仍为有限上下文的可能依赖，不能据此证明堆别名或所有路径。
+- study 默认分别呈现属性初始化器和 get/set/init；效应摘要是整个声明的结果。部分 C# 条件写入由双语法核验，通用图不推断必然写入。原始 programFlow API 通过 accessors:true 选择多体。缓存 flow-v3 与旧缓存隔离。
+- --inter 仅投影已核验并可匹配 CFG 的参数或返回值。Roslyn 的 C# 绑定支持简单命名、混合和可选实参，缺省值不建立调用方传参边，复杂表达式、动态调用和引用别名仍可能弃判；不添加调用。--inter-deep 扩大到 4096 文件、128 MiB、10 万站点、10 万关系和 4096 个切片种子；切片仍为有限上下文的可能依赖，不能据此证明堆别名或所有路径。
 - [独立留出](scripts/lab/README.md)：使用 holdout.cjs export / sign / verify；两把预授权 Ed25519 公钥和一致标签才能计入严格准入。盲包不含源码，审核人须另外获准访问固定材料。没有独立标注时不得以校准结果代替。
 
 ## 研究入口 · codeaudit.study/1
@@ -303,7 +307,7 @@ node dist/cli.js history . --limit 30 --html history.html
 ```bash
 npm install
 npm run build
-npm test    # 835 个测试：单元 + 多语言 E2E + 合成大库 + 自扫描 + 交叉审计 + 范畴律对抗（十轮）
+npm test    # 854 个测试：单元 + 多语言 E2E + 合成大库 + 自扫描 + 交叉审计 + 范畴律对抗（十轮）
 ```
 
 测试分五层：单元（tarjan/analyze/hash 契约）、多语言 E2E（pyshop/tsapp/jsapp）、边界 E2E（空目录/损毁文件/再导出环）、合成大库（300 文件 2400+ chunks，确定性验证）、交叉审计（随机图对照朴素参考实现 + 对抗性输入，32 维，见 [AUDIT.md](AUDIT.md)）。

@@ -60,7 +60,7 @@ export class Extractor {
 		file: string,
 		precomputedHash?: string,
 	): RawFileFacts {
-		const {tree, language} = parseOriginal(this.parser, source);
+		const {tree, language} = parseOriginal(this.parser, source, file);
 
 		try {
 			const root = tree.rootNode;

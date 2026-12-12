@@ -148,7 +148,7 @@ export async function programFlow(root:string,report:ScanReport,options:FlowOpti
     parsed++;
     let parser=parsers.get(pack.name);
     if(!parser){parser=new Parser();parsers.set(pack.name,parser);parser.setLanguage(await loadLanguage(pack))}
-    const {tree}=parseOriginal(parser,readFileSync(path,'utf8'));
+    const {tree}=parseOriginal(parser,readFileSync(path,'utf8'),file);
     try{
      const {nodes,large}=candidates(tree.rootNode,vs,pack.chunkNodes);
      for(const v of vs){

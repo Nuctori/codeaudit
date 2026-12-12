@@ -5,6 +5,7 @@ import type {Chunk,ScanReport} from '../core/types';
 import {chunkId} from '../core/hash';
 import {defaultPacks} from '../index';
 import {normalizeCode} from '../lang/ts-query';
+import {extensionReceiver} from '../lang/modern';
 import {invocationRange} from '../lang/ranges';
 import type {SyntaxNode as Node} from '../lang/pack';
 import {initParser,loadLanguage,parseOriginal} from '../loader';
@@ -19,31 +20,36 @@ type Point={key:string;block:number};
 type Relation={kind:'argument'|'return';caller:string;callee:string;range:readonly number[];
  from:Point;to:Point;position?:number;parameter?:string;argument?:string};
 type Slice={seed:Point;forward:Point[];backward:Point[]};
-type Invocation={block:number;args:(string|undefined)[];consumed:boolean};
-type Shape={parameters?:string[];returns:number[];calls:Map<string,Invocation>};
+type Actual={label?:string;argument?:string};
+type Formal={name:string;optional:boolean};
+type Invocation={block:number;args:Actual[];consumed:boolean};
+type Shape={parameters?:Formal[];returns:number[];calls:Map<string,Invocation>};
 const standard={files:256,bytes:16*1024*1024,file:2*1024*1024,nodes:150000,sites:4096,relations:8192,
  seeds:256,depth:8,steps:1024,total:50000};
 const expanded={...standard,files:4096,bytes:128*1024*1024,sites:100000,relations:100000,seeds:4096,total:500000};
 const named=(n:Node)=>n.namedChildren.filter(c=>c.type!=='comment');
 const single=(n:Node)=>{const a=named(n);return a.length===1?a[0]:undefined};
 const id=(n?:Node|null)=>n?.type==='identifier'&&n.text.length<=160?n.text:undefined;
-const literals=new Set(['number','integer','float','integer_literal','int_literal','real_literal','true','false','null','nil','none','string_literal']);
+const literals=new Set(['number','integer','float','integer_literal','int_literal','real_literal','true','false','null','nil','none','string_literal','boolean_literal','null_literal','character_literal']);
 
-// Only plain positional arguments; no receiver, default, rest, pattern or alias inference.
-function parameters(fn:Node,language:string){
+// Indexed C# declarations can omit explicit defaulted slots. Never infer receiver or alias bindings.
+function parameters(fn:Node,language:string,roslyn:boolean){
+ if(language==='csharp'&&extensionReceiver(fn)!==undefined)return;
  const list=fn.childForFieldName('parameters'),one=fn.childForFieldName('parameter');
  if(!list&&!one)return;
  if(fn.children.some(n=>n.endIndex-n.startIndex<12&&['async','*','virtual','override','abstract'].includes(n.text)))return;
  if(language==='python'&&fn.parent?.type!=='module')return;
  if((language==='python'||language==='csharp')&&fn.descendantsOfType(['yield','yield_statement','yield_expression']).length)return;
- const out:string[]=[];
+ const out:Formal[]=[];
  for(const p of list?named(list):[one!]){
   if(!['identifier','required_parameter','parameter','parameter_declaration','typed_parameter'].includes(p.type))return;
-  if(p.children.some(n=>['parameter_modifier','modifier','equals_value_clause','=','ref','out','in','params','this','...'].includes(n.type)))return;
+  if(p.children.some(n=>['parameter_modifier','modifier','ref','out','in','params','this','...'].includes(n.type)))return;
+  const optional=p.children.some(n=>n.type==='equals_value_clause'||n.type==='=');
+  if(optional&&!roslyn)return;
   if(p.type==='parameter_declaration'&&p.children.some(c=>c.type===','))return;
   const name=id(p)??id(p.childForFieldName('pattern')??p.childForFieldName('name')??p.firstNamedChild);
-  if(!name||out.includes(name)||p.childForFieldName('value'))return;
-  out.push(name);
+  if(!name||out.some(x=>x.name===name)||p.childForFieldName('value')&&!optional)return;
+  out.push({name,optional});
  }
  return out;
 }
@@ -52,7 +58,7 @@ function unwrap(n?:Node|null){
  return n;
 }
 /** Exact single consumer forms only. Avoid treating calls inside a callback, condition or nested call as this statement. */
-function invocation(node:Node,block:number,kind:string,language:string){
+function invocation(node:Node,block:number,kind:string,language:string,roslyn:boolean){
  let expr=unwrap(node),consumed=kind==='return';
  if(expr?.type==='return_statement')expr=unwrap(single(expr));
  if(expr?.type==='expression_statement')expr=unwrap(single(expr));
@@ -69,22 +75,48 @@ function invocation(node:Node,block:number,kind:string,language:string){
  if(!expr||!['call','call_expression','invocation_expression'].includes(expr.type))return;
  const range=invocationRange(expr),args=expr.childForFieldName('arguments'),target=expr.childForFieldName('function');
  if(!range||!args||!target||language==='python'&&target.type!=='identifier')return;
- const actual:(string|undefined)[]=[];
+ const actual:Actual[]=[];
  for(const item of named(args)){
-  if(item.type==='argument'&&item.children.filter(c=>c.type!=='comment').length!==1)return;
-  const value=unwrap(item.type==='argument'?single(item):item);
+  let label:string|undefined,expr=item;
+  if(item.type==='argument'){
+   const parts=item.children.filter(c=>c.type!=='comment');
+   if(parts.length===1)expr=parts[0]!;
+   else {
+    if(!roslyn)return;
+    // ABI 14 uses a name_colon node, ABI 15 has a separate colon token.
+    if(parts.length===2&&parts[0]?.type==='name_colon')label=id(single(parts[0]));
+    else if(parts.length===3&&parts[1]?.type===':')label=id(parts[0]);
+    if(!label)return;
+    expr=parts.at(-1)!;
+   }
+  }
+  const value=unwrap(expr);
   if(!value||(!id(value)&&!literals.has(value.type)&&!(value.type==='string'&&!value.namedChildren.some(x=>x.type.includes('interpolation')))))return;
-  actual.push(id(value)); // Literal payloads never leave the parser.
+  actual.push({label,argument:id(value)}); // Literal payloads never leave the parser.
  }
  return {range,call:{block,args:actual,consumed}};
 }
-function describe(node:Node,flow:Fn,language:string):Shape|undefined{
+// Resolve only against the exact SCIP callee. Omitted defaults have no caller-side edge.
+function slots(params:Formal[],args:Actual[]){
+ const mapped:number[]=[],seen=new Set<number>();
+ let reordered=false;
+ for(const [i,arg] of args.entries()){
+  if(reordered&&!arg.label)return;
+  const slot=arg.label?params.findIndex(p=>p.name===arg.label):i;
+  if(!params[slot]||seen.has(slot))return;
+  if(slot!==i)reordered=true;
+  seen.add(slot);mapped.push(slot);
+ }
+ if(params.some((p,i)=>!p.optional&&!seen.has(i)))return;
+ return mapped;
+}
+function describe(node:Node,flow:Fn,language:string,roslyn:boolean):Shape|undefined{
  const fn=node.type==='variable_declarator'?node.childForFieldName('value'):node.type==='assignment_expression'?node.childForFieldName('right'):node;
  const body=fn?.childForFieldName('body');
  if(!fn||!body||node.hasError)return;
  const graph=control(fn,body,language,new Set());
  if(graph.steps.length!==flow.blocks.length)return;
- const shape:Shape={parameters:parameters(fn,language),returns:[],calls:new Map()};
+ const shape:Shape={parameters:parameters(fn,language,roslyn),returns:[],calls:new Map()};
  for(const step of graph.steps){
   const b=flow.blocks[step.id],n=step.syntax;
   if(!b||b.id!==step.id||b.line!==step.line||b.endLine!==step.endLine||b.kind!==step.kind)return;
@@ -95,16 +127,16 @@ function describe(node:Node,flow:Fn,language:string):Shape|undefined{
    if(value&&value.type!=='throw_expression'&&declared?.text!=='void')shape.returns.push(b.id);
   }
   if(b.kind==='return'||b.kind==='statement'){
-   const v=invocation(n,b.id,b.kind,language);
+   const v=invocation(n,b.id,b.kind,language,roslyn);
    if(v)shape.calls.set(position(flow.file,v.range),v.call);
   }
  }
- if(shape.parameters?.some(name=>!flow.blocks[graph.entry]?.defs.includes(name)))shape.parameters=undefined;
+ if(shape.parameters?.some(({name})=>!flow.blocks[graph.entry]?.defs.includes(name)))shape.parameters=undefined;
  return shape;
 }
 
 /** Recreate the exact CFG block map without retaining AST handles. Duplicate identities are unusable. */
-async function shapes(root:string,files:Map<string,Chunk[]>,functions:Map<string,Fn>,hashes:ReadonlyMap<string,string>,caps:typeof standard){
+async function shapes(root:string,files:Map<string,Chunk[]>,functions:Map<string,Fn>,hashes:ReadonlyMap<string,string>,caps:typeof standard,roslyn:boolean){
  const Parser=await initParser(),base=realpathSync(root),parsers=new Map<string,InstanceType<typeof Parser>>();
  const out=new Map<string,Shape>(),over=new Set<string>();let bytes=0,count=0;
  try{
@@ -122,7 +154,7 @@ async function shapes(root:string,files:Map<string,Chunk[]>,functions:Map<string
     if(createHash('sha256').update(text).digest('hex')!==hashes.get(file))continue;
     let parser=parsers.get(pack.name);
     if(!parser){parser=new Parser();parsers.set(pack.name,parser);parser.setLanguage(await loadLanguage(pack))}
-    const {tree}=parseOriginal(parser,text);
+    const {tree}=parseOriginal(parser,text,file);
     try{
      if(tree.rootNode.hasError)continue;
      const wanted=new Set(chunks.map(c=>`${c.line}:${c.endLine}`)),nodes=new Map<string,Node|null>();
@@ -143,7 +175,7 @@ async function shapes(root:string,files:Map<string,Chunk[]>,functions:Map<string
      for(const c of chunks){
       const n=nodes.get(`${c.line}:${c.endLine}:${c.id}`);
       if(!n)continue;
-      const shape=describe(n,functions.get(c.key)!,pack.name);
+      const shape=describe(n,functions.get(c.key)!,pack.name,roslyn&&pack.name==='csharp');
       if(shape)out.set(c.key,shape);
      }
     }finally{tree.delete()}
@@ -234,18 +266,22 @@ export async function interFlow(root:string,report:ScanReport,flow:Flow,deep=fal
  }
  const relations:Relation[]=[];let projected=0;
  if(pending.length&&witness){
-  const {out,over}=await shapes(root,files,functions,witness.verified,caps);
+  const {out,over}=await shapes(root,files,functions,witness.verified,caps,witness.roslyn);
   for(const site of pending){
    const caller=site.from,callee=site.to,range=site.range,src=out.get(caller),dst=out.get(callee);
    if(over.has(site.path)||over.has(site.targetPath)){skip('fileBudget');continue}
    if(!src||!dst){skip('unmatchedTree');continue}
    const call=src.calls.get(position(site.path,range)),params=dst.parameters;
-   if(!call||!params||params.length!==call.args.length){skip('unsupportedTransfer');continue}
+   const mapped=call&&params&&slots(params,call.args);
+   if(!call||!params||!mapped){skip('unsupportedTransfer');continue}
    const point={key:caller,block:call.block};
    const returns=call.consumed?dst.returns:[];
-   if(params.length+returns.length===0){skip('noTransfer');continue}
-   if(relations.length+params.length+returns.length>caps.relations){skip('relationLimit');continue}
-   params.forEach((parameter,i)=>relations.push({kind:'argument',caller,callee,range,from:point,to:{key:callee,block:0},position:i,parameter,...(call.args[i]?{argument:call.args[i]}:{})}));
+   if(mapped.length+returns.length===0){skip('noTransfer');continue}
+   if(relations.length+mapped.length+returns.length>caps.relations){skip('relationLimit');continue}
+   mapped.forEach((position,i)=>{
+    const {argument}=call.args[i]!;
+    relations.push({kind:'argument',caller,callee,range,from:point,to:{key:callee,block:0},position,parameter:params[position]!.name,...(argument?{argument}:{})});
+   });
    for(const block of returns)relations.push({kind:'return',caller,callee,range,from:{key:callee,block},to:point});
    projected++;
   }
@@ -253,7 +289,7 @@ export async function interFlow(root:string,report:ScanReport,flow:Flow,deep=fal
  const skipped=Object.values(skipReasons).reduce((a,b)=>a+b,0);
  const {slices,omittedSlices}=sliceSites(relations,functions,caps);
  const limitations=[
-  '仅同次 SCIP 见证且两端函数流可用的简单位置实参和返回值。参数序号从 0 开始；拒绝动态推断、命名/可变实参及未支持的消费形式。',
+  '仅同次 SCIP 见证且两端函数流可用的简单实参和返回值。Roslyn 已绑定的 C# 调用按双端语法匹配命名与可选参数，省略的默认值不建传参边。序号为从 0 开始的形参槽位；拒绝动态推断、可变实参及未支持的消费形式。',
   '调用点为切片种子；按栈匹配下游调用及返回，不进入其他调用者。函数内按块合并参数、名称级 def-use 和控制依赖，仅表示可能依赖，不证明实际执行。',
   `最多 ${caps.files} 文件、${caps.bytes/1048576} MiB、${caps.sites} 站点、${caps.relations} 关系、${caps.seeds} 个种子，深度 ${caps.depth}。未输出 ${omittedSlices} 个超预算切片。`
  ];

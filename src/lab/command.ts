@@ -13,6 +13,7 @@ export async function runStudy(argv:string[]){
  const options:StudyOptions={},seen=new Set<string>();let html='',json='';
  while(args.length){
   const flag=args.shift()!;
+  if(flag==='--conditional'&&!options.conditional){options.conditional=true;continue}
   if(flag==='--inter'||flag==='--inter-deep'){
    if(options.inter)throw Error('跨过程选项重复');
    options.inter=flag==='--inter-deep'?'deep':true;continue;
@@ -21,6 +22,7 @@ export async function runStudy(argv:string[]){
   if(seen.has(flag)||!value||value.startsWith('-'))throw Error('缺失或重复参数: '+flag);
   seen.add(flag);
   if(flag==='--scip')options.scip=resolve(value);
+  else if(flag==='--context')options.context=resolve(value);
   else if(flag==='--native')options.native=resolve(value);
   else if(flag==='--roslyn-config')options.roslynConfig=resolve(value);
   else if(flag==='--flow-cache')(options.flow??={}).cacheDir=resolve(value);
@@ -36,7 +38,7 @@ export async function runStudy(argv:string[]){
   else throw Error('无效参数: '+flag);
  }
  if(!html&&!json)throw Error('study 需要 --html <报告.html> 或 --json <报告.json>');
- const paths=[html,json,options.native,options.roslynConfig,options.scip,options.scip?options.scip+'.sha256.json':undefined].filter((s):s is string=>!!s).map(canonical);
+ const paths=[html,json,options.context,options.native,options.roslynConfig,options.scip,options.scip?options.scip+'.sha256.json':undefined].filter((s):s is string=>!!s).map(canonical);
  if(new Set(paths).size!==paths.length)throw Error('报告输出不得覆盖输入索引、哈希清单或其他报告');
  for(const out of [html,json])if(out&&existsSync(out))throw Error('study 只写入新报告，请选择未使用的输出路径：'+out);
  const data=await study(root,options);

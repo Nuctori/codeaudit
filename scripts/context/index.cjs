@@ -85,8 +85,57 @@ function inspect(root,requested){
  report.metadataFiles=Object.fromEntries(metadata);
  return {report,config};
 }
+// Generated artifacts are compared to a fresh projection; never follow any path
+// from a supplied manifest or configuration. Recheck both files after sampling.
+function verifyContext(source,configPath,gapsPath){
+ const root=fs.realpathSync.native(local(source));
+ const read=file=>{
+  const p=local(file),before=fs.lstatSync(p,{bigint:true});
+  if(!before.isFile()||before.ino===0n||before.size>16n*1024n*1024n)throw Error('context-invalid-artifact');
+  // Windows Node lacks O_NOFOLLOW. Pin the original regular file by device and
+  // 64-bit file ID, checking the descriptor and directory entry before any I/O.
+  const flags=fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW??0)|(fs.constants.O_NONBLOCK??0);
+  const fd=fs.openSync(p,flags);
+  try{
+   const check=stat=>{
+    if(!stat.isFile()||stat.dev!==before.dev||stat.ino!==before.ino||stat.size!==before.size||
+       stat.mtimeNs!==before.mtimeNs||stat.ctimeNs!==before.ctimeNs)throw Error('context-artifact-changed');
+   };
+   const opened=fs.fstatSync(fd,{bigint:true});
+   check(opened);check(fs.lstatSync(p,{bigint:true}));
+   const bytes=Buffer.alloc(Number(opened.size));
+   for(let offset=0;offset<bytes.length;){
+    const n=fs.readSync(fd,bytes,offset,bytes.length-offset,offset);
+    if(!n)throw Error('context-artifact-changed');
+    offset+=n;
+   }
+   check(fs.fstatSync(fd,{bigint:true}));check(fs.lstatSync(p,{bigint:true}));
+   return bytes;
+  }finally{fs.closeSync(fd)}
+ };
+ const config=read(configPath),gaps=read(gapsPath);
+ let prior;
+ try{prior=JSON.parse(gaps.toString('utf8'))}catch{throw Error('context-invalid-report')}
+ if(prior?.schema!=='codeaudit-context/1'||prior.ok!==true||!['csproj','unity'].includes(prior.mode))throw Error('context-invalid-report');
+ if(prior.configSha256!==sha(config))throw Error('context-configuration-changed');
+ const {report,config:current}=inspect(root,prior.mode);
+ if(!report.ok)throw Error('context-projection-failed: '+report.failure);
+ if(report.sourceFingerprint!==prior.sourceFingerprint)throw Error('context-source-changed');
+ if(report.projectFingerprint!==prior.projectFingerprint)throw Error('context-project-changed');
+ if(!config.equals(Buffer.from(current))||!gaps.equals(Buffer.from(json(report))))throw Error('context-projection-changed');
+ if(!config.equals(read(configPath))||!gaps.equals(read(gapsPath)))throw Error('context-artifact-changed');
+ const {mode,files,sourceFingerprint,projectFingerprint,configSha256}=report;
+ return {mode,files,assemblies:report.assemblies.length,gaps:report.gaps.length,sourceFingerprint,projectFingerprint,configSha256};
+}
 function main(){
- const [source,target,gaps,flag,mode,...extra]=process.argv.slice(2);
+ const argv=process.argv.slice(2);
+ if(argv[0]==='--verify'){
+  if(argv.length!==4)throw Error('Usage: node scripts/context/index.cjs --verify <root> <config.json> <gaps.json>');
+  try{console.log(JSON.stringify(verifyContext(...argv.slice(1))))}
+  catch(e){console.error(e.code?'context-io-error: '+e.code:e.message);process.exitCode=1}
+  return;
+ }
+ const [source,target,gaps,flag,mode,...extra]=argv;
  if(!source||!target||!gaps||extra.length||flag!==undefined&&(flag!=='--mode'||!['csproj','unity'].includes(mode)))
   throw Error('Usage: node scripts/context/index.cjs <root> <new-config.json> <new-gaps.json> [--mode csproj|unity]');
  const root=fs.realpathSync.native(local(source));
@@ -104,4 +153,5 @@ function main(){
  if(!report.ok){console.error(report.failure);process.exitCode=1;return}
  console.log(`${report.mode}: ${report.files} files, ${report.assemblies.length} assemblies, ${report.gaps.length} gaps`);
 }
-try{main()}catch(e){console.error(e.message);process.exitCode=2}
+module.exports={verifyContext};
+if(require.main===module){try{main()}catch(e){console.error(e.message);process.exitCode=2}}

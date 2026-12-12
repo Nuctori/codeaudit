@@ -1,3 +1,4 @@
+import {projectionFor} from './scip/projection';
 import {extensionTree} from './lang/modern';
 import {extraCSharpTree} from './lang/directives';
 import Parser from "web-tree-sitter";
@@ -33,7 +34,18 @@ async function loadModern(){
 }
 let retry:ReturnType<typeof loadModern>|undefined;
 const alternatives=new WeakMap<Parser.Language,Awaited<ReturnType<typeof loadModern>>>();
-export function parseOriginal(parser:Parser,source:string){
+export function parseOriginal(parser:Parser,source:string,file?:string){
+  const raw=parseSyntax(parser,source);
+  if(!file||!raw.tree.rootNode.hasError||!alternatives.has(parser.getLanguage()))return raw;
+  try{
+    const projection=projectionFor(file,source);
+    if(!projection)return raw;
+    const retry=parseSyntax(parser,projection.text);
+    if(retry.tree.rootNode.hasError){retry.tree.delete();return raw}
+    raw.tree.delete();projection.accept();return retry;
+  }catch(error){raw.tree.delete();throw error}
+}
+function parseSyntax(parser:Parser,source:string){
   const primary=parser.parse(source);
   const extension=/\bextension\s*\(/.test(source);
   if(!primary.rootNode.hasError&&!extension)return {tree:primary,mode:'original'};
