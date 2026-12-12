@@ -1,3 +1,4 @@
+import { scanIndexed } from "../scip-fixture";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -45,17 +46,15 @@ function project(name: string, files: Record<string, string>): string {
 	return root;
 }
 
-function byName(r: {
-	verdicts: { chunk: { name: string }; purity: number }[];
-}): Map<string, (typeof r.verdicts)[number]> {
+function byName(r: Awaited<ReturnType<typeof scanProject>>) {
 	return new Map(r.verdicts.map((v) => [v.chunk.name, v]));
 }
 
 // ---------------------------------------------------------------------------
-// A6 S1：HOF 实参遮蔽守卫（addArgEdges 无遮蔽守卫 → 错边假纯）
+// A6 S1：HOF 实参引用不是调用，不能传播同名回调效应或假定纯。
 // ---------------------------------------------------------------------------
 describe("law:poset-monotonicity（A6 S1——HOF 实参遮蔽错边假纯）", () => {
-	it("TS：局部箭头遮蔽顶层纯函数 + [1].map(f) → 必须 IMPURE（修复前 FALSE PURE）", async () => {
+	it("TS：局部箭头遮蔽顶层纯函数 + [1].map(f) 不推断回调调用", async () => {
 		const root = project("hof-ts", {
 			"a.ts": [
 				"export function f(x: number): number { return x + 1; }",
@@ -66,14 +65,17 @@ describe("law:poset-monotonicity（A6 S1——HOF 实参遮蔽错边假纯）", 
 				"",
 			].join("\n"),
 		});
-		const r = await scanProject(root, { useCache: false });
+		const r = await scanIndexed(root, [["a.ts","f","a.ts","f",2,1]]);
 		const g = byName(r).get("g")!;
-		// 运行时 map 调用的是局部箭头（io）；修复前按文件级符号错边到顶层纯 f → 假纯
-		expect(g.purity, "局部 f 遮蔽顶层 f 时必须传播 io").toBe(Purity.IMPURE);
-		expect([...g.effects]).toContain("io");
+		// 即使参数 f 的引用指向局部箭头，也没有 f() 调用证据。
+		expect(r.verdicts.find(v=>v.chunk.name === "f" && v.chunk.line===1)!.purity).toBe(Purity.PURE);
+		expect(r.verdicts.find(v=>v.chunk.name === "f" && v.chunk.line===3)!.effects.has("io")).toBe(true);
+		expect(g.purity).toBe(Purity.UNKNOWN);
+		expect([...g.chunk.calls]).toEqual(["?"]);
+		expect(g.effects.has("io")).toBe(false);
 	});
 
-	it("Python：局部 lambda 遮蔽顶层纯函数 + map(f, xs) → 必须 IMPURE（修复前 FALSE PURE）", async () => {
+	it("Python：局部 lambda 遮蔽顶层纯函数 + map(f, xs) 不误连同名函数", async () => {
 		const root = project("hof-py", {
 			"a.py": [
 				"def f(x):",
@@ -86,7 +88,11 @@ describe("law:poset-monotonicity（A6 S1——HOF 实参遮蔽错边假纯）", 
 		});
 		const r = await scanProject(root, { useCache: false });
 		const g = byName(r).get("g")!;
-		expect(g.purity).toBe(Purity.IMPURE);
+		expect(g.purity).toBe(Purity.UNKNOWN);
+		expect([...g.chunk.calls]).toEqual(["?"]);
+		expect(g.chunk.unknownCalls.map(c=>c.attr)).toContain("map");
+		expect(r.verdicts.find(v=>v.chunk.name==="f" && v.chunk.line===1)!.purity).toBe(Purity.PURE);
+		expect(r.verdicts.find(v=>v.chunk.name==="f" && v.chunk.line===4)!.effects.has("io")).toBe(true);
 	});
 
 	it("TS：局部非 chunk 绑定（const f = evilGlobal）遮蔽 import 时 → UNKNOWN 诚实（不落错边）", async () => {
@@ -110,7 +116,7 @@ describe("law:poset-monotonicity（A6 S1——HOF 实参遮蔽错边假纯）", 
 		);
 	});
 
-	it("控制组：模块级 lambda + map(f, xs) 不受遮蔽守卫误伤（模块级绑定 = bySimple 真候选）", async () => {
+	it("控制组：模块级 lambda 的 io 归定义，不经 map 参数凭空传播", async () => {
 		const root = project("hof-mod", {
 			"a.py": [
 				"f = lambda x: __import__('sys').stdout.write('x') or 0",
@@ -121,11 +127,13 @@ describe("law:poset-monotonicity（A6 S1——HOF 实参遮蔽错边假纯）", 
 		});
 		const r = await scanProject(root, { useCache: false });
 		const g = byName(r).get("g")!;
-		expect(g.purity, "模块级 lambda 是真绑定——边保留").toBe(Purity.IMPURE);
-		expect([...g.effects]).toContain("io");
+		expect(byName(r).get("f")!.effects.has("io")).toBe(true);
+		expect(g.purity).toBe(Purity.UNKNOWN);
+		expect(g.effects.size).toBe(0);
+		expect([...g.chunk.calls]).toEqual(["?"]);
 	});
 
-	it("控制组：顶层不纯 f + [1].map(f) 边保留（非遮蔽场景零行为变化）", async () => {
+	it("控制组：顶层不纯 f + [1].map(f) 仍不等于直接调用", async () => {
 		const root = project("hof-top", {
 			"a.ts": [
 				"export function f(x: number): void { console.log('x'); }",
@@ -135,8 +143,10 @@ describe("law:poset-monotonicity（A6 S1——HOF 实参遮蔽错边假纯）", 
 		});
 		const r = await scanProject(root, { useCache: false });
 		const g = byName(r).get("g")!;
-		expect(g.purity).toBe(Purity.IMPURE);
-		expect([...g.effects]).toContain("io");
+		expect(byName(r).get("f")!.effects.has("io")).toBe(true);
+		expect(g.purity).toBe(Purity.UNKNOWN);
+		expect([...g.chunk.calls]).toEqual(["?"]);
+		expect(g.effects.has("io")).toBe(false);
 	});
 });
 
@@ -175,7 +185,7 @@ describe("law:poset-monotonicity（A6 S1——ctor 解析两个假纯通道）",
 				"",
 			].join("\n"),
 		});
-		const r2 = await scanProject(root2, { useCache: false });
+		const r2 = await scanIndexed(root2, [["A.cs","Uri2","A.cs","Uri2",2,1]]);
 		const m2 = byName(r2).get("T.m")!;
 		expect(m2.purity).toBe(Purity.IMPURE);
 		expect([...m2.effects]).toContain("io");
@@ -279,9 +289,12 @@ describe("law:minimality（using 别名提取死机制修复）", () => {
 				"",
 			].join("\n"),
 		});
-		const r = await scanProject(root, { useCache: false });
+		const plain = byName(await scanProject(root)).get("T.m")!;
+		expect(plain.purity).toBe(Purity.UNKNOWN);
+		expect([...plain.chunk.calls]).toEqual(["?"]);
+		const r = await scanIndexed(root, [["B.cs","Max","A.cs","Max"]]);
 		const m = byName(r).get("T.m")!;
-		// 委托 resolveObjDispatch → globalClasses 优先：项目类真边（纯名单不越权）
+		// 项目别名不能落入标准库纯名单；显式索引优先。
 		expect(m.purity, "项目类同名优先于 pureGlobals.Math").toBe(Purity.IMPURE);
 		expect([...m.effects]).toContain("io");
 	});
@@ -317,7 +330,7 @@ describe("law:minimality（O-C5 parse 驱动对拍——primary_constructor_base
 		);
 	});
 
-	it("端到端：含 record 主构造基类的项目不得触发语言级降级（多态 + 隐式 this 解析保留）", async () => {
+	it("端到端：record 共存时显式索引仍绑定 Derived.F 和隐式 this.F", async () => {
 		const root = project("oc5-record", {
 			"A.cs": [
 				"namespace Ns {",
@@ -333,10 +346,10 @@ describe("law:minimality（O-C5 parse 驱动对拍——primary_constructor_base
 				"",
 			].join("\n"),
 		});
-		const r = await scanProject(root, { useCache: false });
+		const r = await scanIndexed(root, [["A.cs","F","A.cs","F",2,1],["A.cs","F","A.cs","F",3,4]]);
 		const by = byName(r);
-		// record 基类形态不得触发语言级降级（义务 O-C5 接受集完备性：primary_constructor_base_type
-		// 是 grammar 可达 base_list 子节点，iter45 wasm 对拍漏检——parse 驱动对拍补入）
+		expect([...by.get("T.m")!.chunk.calls]).toEqual([by.get("Derived.F")!.chunk.key]);
+		expect([...by.get("T.n")!.chunk.calls]).toEqual([by.get("T.F")!.chunk.key]);
 		expect(by.get("T.m")!.purity, "多态虚方法分派保留（无降级）").toBe(
 			Purity.PURE,
 		);
@@ -389,7 +402,7 @@ describe("law:edge-case（L-C2 枚举判纯豁免面）", () => {
 		expect(by.get("T.o")!.purity).toBe(Purity.PURE);
 	});
 
-	it("项目类同名枚举（静态 getter 带 io）→ IMPURE（globalClasses 优先于 pureGlobals）", async () => {
+	it("项目类同名枚举：静态 getter 的 io 不得凭字段读取传播或命中纯名单", async () => {
 		const root = project("lc2-proj", {
 			"A.cs": [
 				"public class StringComparison {",
@@ -403,8 +416,11 @@ describe("law:edge-case（L-C2 枚举判纯豁免面）", () => {
 		});
 		const r = await scanProject(root, { useCache: false });
 		const m = byName(r).get("T.m")!;
-		expect(m.purity, "项目类遮蔽 → getter 边").toBe(Purity.IMPURE);
-		expect([...m.effects]).toContain("io");
+		expect(m.purity).toBe(Purity.UNKNOWN);
+		expect(m.chunk.unknownCalls.map(c=>c.attr)).toContain("Ordinal");
+		expect([...m.chunk.calls]).toEqual(["?"]);
+		expect(m.effects.has("io")).toBe(false);
+		expect(byName(r).get("StringComparison.Ordinal")!.effects.has("io")).toBe(true);
 	});
 
 	it("遮蔽守卫作用域：兄弟方法局部同名不污染本方法枚举读（moduleAssigned 修复——此前全文件收集）", async () => {
@@ -460,7 +476,7 @@ describe("law:edge-case（L-C1′ 绑定槽读短路——四条件缺一不可�
 		);
 	});
 
-	it("条件② prop=true：TS 调用形态 f()（f 为局部赋值）不短路 → UNKNOWN 诚实", async () => {
+	it("条件② TS 局部箭头函数调用不短路：绑定真实目标并传播 console 效应", async () => {
 		const root = project("lc1-call", {
 			"a.ts": [
 				"export function g(): void {",
@@ -470,10 +486,15 @@ describe("law:edge-case（L-C1′ 绑定槽读短路——四条件缺一不可�
 				"",
 			].join("\n"),
 		});
-		const r = await scanProject(root, { useCache: false });
-		expect(byName(r).get("g")!.purity, "调用形态可能执行用户代码 → 不判纯").toBe(
-			Purity.UNKNOWN,
-		);
+		const plain = byName(await scanProject(root)).get("g")!;
+		expect(plain.purity).toBe(Purity.UNKNOWN);
+		expect([...plain.chunk.calls]).toEqual(["?"]);
+		const r = await scanIndexed(root, [["a.ts","f","a.ts","f"]]);
+		const local = byName(r).get('f')!;
+		const caller = byName(r).get('g')!;
+		expect(caller.chunk.calls.has(local.chunk.key)).toBe(true);
+		expect(local.purity).toBe(Purity.IMPURE);
+		expect(caller.purity).toBe(Purity.IMPURE);
 	});
 
 	it("正向控制：四条件齐（obj=null ∧ prop ∧ attr∈assigned ∧ attr∉类成员）→ 绑定槽读 PURE", async () => {
@@ -506,7 +527,10 @@ describe("law:edge-case（A7——? 不属 Σ；Σ 原子性）", () => {
 				"",
 			].join("\n"),
 		});
-		const r = await scanProject(root, { useCache: false });
+		const r = await scanIndexed(root, [
+			["a.js","unkFn","a.js","unkFn",1], ["a.js","unkFn","a.js","unkFn",2],
+			["a.js","impFn","a.js","impFn"],
+		]);
 		const sigma = new Set(["io", "net", "fs", "db", "random", "clock", "state"]);
 		const by = byName(r);
 		for (const v of r.verdicts) {

@@ -349,7 +349,7 @@ export const goPack: LangPack = {
 	astShapes: {
 		writeStmts: [],
 		writeAssigns: ["assignment_statement", "short_var_declaration"],
-		writeUpdates: ["inc_statement"], // x++ 独立语句节点（Go 无表达式 ++）
+		writeUpdates: ["inc_statement", "dec_statement"], // x++ 独立语句节点（Go 无表达式 ++）
 		writeUnary: [],
 		memberNodes: ["selector_expression"],
 		memberWrapNodes: [],

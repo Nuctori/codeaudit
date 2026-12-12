@@ -34,7 +34,18 @@ export type Effect = "io" | "net" | "fs" | "db" | "random" | "clock" | "state";
  * - "derived"：因上游标注移除 `?` 而释放为 PURE（证明链依赖 annotated 上游，非独立证明）
  */
 export type Provenance = "static" | "annotated" | "derived";
+export interface ScipEdge {
+ readonly target:string;
+ readonly symbol:string;
+ /** Exact zero-based, half-open UTF-16 callee identifier. */
+ readonly range:readonly number[];
+}
+export interface SemanticStatus {
+ mode:'syntax'|'scip'; tool?:string; documents:number; matched:number;
+ stale:number; unverified:number; calls:number; verifiedCalls?:number; bound:number; warnings:string[];
+}
 export interface Chunk {
+ readonly scipEdges?: readonly ScipEdge[];
 	/** 内容寻址身份：规范化源码文本的哈希。公理4。 */
 	readonly id: string;
 	/** 图内唯一键：file::id（同文件重复内容时追加 #n）。 */
@@ -60,6 +71,7 @@ export interface Chunk {
 	/** 未解析调用点的站点明细（标注语料：attr/obj + 接收者根类别）。 */
 	readonly unknownCalls: ReadonlyArray<{
 		readonly attr: string;
+		readonly origin?: 'standard'|'external'|'project'|'dynamic'|'local'|'unclassified';
 		readonly obj: string | null;
 		readonly root: string;
 	}>;
@@ -71,6 +83,7 @@ export interface Chunk {
 	readonly catches: readonly string[];
 	/** 状态写位置（self.x / user.status / global 名）；非空 → state 效应。 */
 	readonly stateWrites: readonly string[];
+	readonly stateScopes?: Readonly<Record<string,import('./stateScope').StateScope>>;
 	/** 读侧状态位置（self.x / user.status / ⊤）——stateDeps 传播原料（迭代8 视角2）。 */
 	readonly stateReads: readonly string[];
 }
@@ -103,6 +116,7 @@ export interface Verdict {
 }
 
 export interface ScanStats {
+ readonly semantic?: SemanticStatus;
 	readonly files: number;
 	/** 因大小超限/读取失败而跳过的文件数（用户知情，防静默欠报）。 */
 	readonly skippedFiles: number;
@@ -131,7 +145,7 @@ export interface ScanStats {
 	/** chain 不确定的 chunk 占比（0..1），工具对代码库的"无知程度"。 */
 	readonly unknownRate: number;
 	/** 强连通分量中大小 > 1 的个数（调用环数）。 */
-	readonly cycles: number;
+	readonly cycles: number | null;
 	readonly cachedFiles: number;
 	/** 扫描开始时间（ISO；报告头部元数据用——分辨多份报告哪次扫描）。 */
 	readonly scannedAt: string;

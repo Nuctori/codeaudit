@@ -1,4 +1,6 @@
+import {extensionReceiver} from './modern';
 import { createHash } from "node:crypto";
+import {parseOriginal} from '../loader';
 import type Parser from "web-tree-sitter";
 import type {
 	FileEventInfo,
@@ -9,6 +11,7 @@ import type {
 	SyntaxNode,
 } from "./pack";
 import { UNRESOLVED_TARGET } from "./pack";
+import { declarationRange, invocationRange } from './ranges';
 import {
 	type CompiledSyntax,
 	collectErrorLines,
@@ -57,9 +60,11 @@ export class Extractor {
 		file: string,
 		precomputedHash?: string,
 	): RawFileFacts {
-		const tree = this.parser.parse(source);
+		const {tree, language} = parseOriginal(this.parser, source);
+
 		try {
 			const root = tree.rootNode;
+
 			const chunks: RawChunk[] = [];
 			let lineCount = 1;
 			for (let i = 0; i < source.length; i++)
@@ -102,6 +107,8 @@ export class Extractor {
 							this.ownerClass(node),
 							this.syn.classNodes.has(node.type) ? "class" : "function",
 						);
+						const nameRange = declarationRange(node, name);
+						if (nameRange) Object.assign(mc, { nameRange });
 						mc.nesting = metrics.nesting;
 						mc.complexity = metrics.complexity;
 						mc.params = this.paramNames(node);
@@ -167,8 +174,8 @@ export class Extractor {
 					precomputedHash ??
 					createHash("sha256").update(source, "utf8").digest("hex"),
 				chunks,
-				imports: extractImportsByQuery(root, this.syn),
-				defaultExport: findDefaultExportByQuery(root, this.syn),
+				imports: language ? modernAliases(root) : extractImportsByQuery(root, this.syn),
+				defaultExport: language ? null : findDefaultExportByQuery(root, this.syn),
 				moduleBindings: this.moduleBindingsOf(root),
 				classExtends: cf.classExtends,
 				hasDynamicExtends: cf.hasDynamicExtends || undefined,
@@ -627,10 +634,14 @@ export class Extractor {
 		}
 		if (this.syn.writeAssigns.has(node.type)) {
 			if (this.syn.initializerParentNodes.has(node.parent?.type ?? "")) return [];
-			const pos = this.externalWritePos(
-				node.childForFieldName("left") ?? node.children[0],
-				chunk,
-			);
+			const left = node.childForFieldName("left") ?? node.children[0];
+			if (left?.type === "expression_list") {
+				return left.namedChildren.flatMap(item => {
+					const pos = this.externalWritePos(item, chunk);
+					return pos === null ? [] : [pos];
+				});
+			}
+			const pos = this.externalWritePos(left, chunk);
 			return pos !== null ? [pos] : [];
 		}
 		if (this.syn.writeUpdates.has(node.type)) {
@@ -687,8 +698,13 @@ export class Extractor {
 		if (!this.syn.memberNodes.has(node.type)) return [];
 
 		const parent = node.parent;
+		if (this.pack.name === "go" && parent?.type === "expression_list") {
+			const stmt = parent.parent;
+			if (stmt?.childForFieldName("left")?.id === parent.id &&
+				stmt.children.some(c => c.type === "=" || c.type === ":=")) return [];
+		}
 		if (
-			parent &&
+			parent && this.pack.name !== "go" &&
 			(this.syn.writeAssigns.has(parent.type) ||
 				this.syn.writeUpdates.has(parent.type))
 		) {
@@ -879,6 +895,14 @@ export class Extractor {
 		);
 		if (!params) return [];
 		const out: string[] = [];
+		const receiverName = extensionReceiver(root);
+		if (receiverName) out.push(receiverName);
+		// A pointer receiver is an implicit parameter; a value receiver is a local copy.
+		if (this.pack.name === "go") {
+			const receiver = root.childForFieldName("receiver")?.firstNamedChild;
+			const name = receiver?.childForFieldName("name");
+			if (name && receiver?.childForFieldName("type")?.type === "pointer_type") out.push(name.text);
+		}
 		for (const c of params.children) {
 			if (this.syn.paramNodes.has(c.type)) {
 				const named = c.childForFieldName("name");
@@ -969,7 +993,13 @@ export class Extractor {
 
 	// ---- 调用点、属性读取与接收者类型 ----
 
-	private callOf(
+	private callOf(node: SyntaxNode, localBindings: Record<string, string> | undefined): RawCall {
+		const call = this.rawCallOf(node, localBindings);
+		const callRange = invocationRange(node);
+		return callRange ? { ...call, callRange } : call;
+	}
+
+	private rawCallOf(
 		node: SyntaxNode,
 		localBindings: Record<string, string> | undefined,
 	): RawCall {
@@ -1226,4 +1256,16 @@ function fresh(
 		catches: [],
 		ownerClass,
 	};
+}
+
+// C# ABI 15 uses a direct name field instead of name_equals. Avoid cross-runtime queries.
+function modernAliases(root: SyntaxNode) {
+	const imports = [];
+	for (const node of root.descendantsOfType('using_directive')) {
+		const alias = node.childForFieldName('name');
+		const target = node.namedChildren.filter(n => n.type !== 'comment').at(-1);
+		if (alias && target && alias.id !== target.id && node.children.some(n => n.type === '='))
+			imports.push({local: alias.text, module: target.text, imported: null});
+	}
+	return imports;
 }

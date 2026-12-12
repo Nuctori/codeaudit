@@ -1,3 +1,4 @@
+import { scanIndexed } from "../scip-fixture";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -48,14 +49,21 @@ describe("law:edge-case（轮10 终验——星号导入 miss 通道，S4 解析
 		});
 		const r = await scanProject(root, { useCache: false });
 		const main = r.verdicts.find((v) => v.chunk.name === "main")!;
-		// S4 通道：markUnknown（link.ts:1982-1985 fallthrough）→ ? 参与传播 → UNKNOWN
+		expect([...main.chunk.calls]).toEqual(["?"]);
+		expect(main.chunk.unknownCalls.map(c=>c.attr)).toContain("ghost_call");
 		expect(main.purity).toBe(Purity.UNKNOWN);
-		// 对照：符号在 base 中 → 真边 → PURE（通道的解析侧不受影响）
+		// 对照：星号导入存在同名声明也不猜；显式提供引用后可传播。
 		const root2 = project("ct10-wildcard-hit", {
 			"base.py": "def existing(x):\n    return x\n",
 			"top.py": "from base import *\n\ndef main():\n    return existing(1)\n",
 		});
-		const r2 = await scanProject(root2, { useCache: false });
+		const plain = await scanProject(root2, { useCache: false });
+		const unresolved = plain.verdicts.find(v=>v.chunk.name === "main")!;
+		expect(unresolved.purity).toBe(Purity.UNKNOWN);
+		expect([...unresolved.chunk.calls]).toEqual(["?"]);
+		const r2 = await scanIndexed(root2, [["top.py","existing","base.py","existing"]]);
+		const key = r2.verdicts.find(v=>v.chunk.name === "existing")!.chunk.key;
+		expect(r2.verdicts.find(v=>v.chunk.name === "main")!.chunk.calls.has(key)).toBe(true);
 		expect(
 			r2.verdicts.find((v) => v.chunk.name === "main")!.purity,
 		).toBe(Purity.PURE);

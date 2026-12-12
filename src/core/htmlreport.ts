@@ -6,7 +6,7 @@ import { moduleSummary } from "./module";
 import { tarjan } from "./tarjan";
 import { proofCompleteness } from "./proof";
 import { duplicateGroups, testCoverage, deadChunks } from "./gov";
-import { stateCouplingOf } from "./state";
+import { confirmedStateCouplingOf } from "./state";
 import { moduleGraph, renderModuleGraphPanel } from "./depgraph";
 import { compareCodepoints } from "./determinism";
 
@@ -371,7 +371,7 @@ function renderPanoramaSvg(
  */
 export function renderTechdebtHtml(
 	verdicts: readonly Verdict[],
-	stats: { files: number; cycles: number } & Partial<
+	stats: { files: number; cycles: number | null } & Partial<
 		Pick<
 			ScanStats,
 			| "skippedFiles"
@@ -460,7 +460,7 @@ export function renderTechdebtHtml(
 						!(
 							typeof v.chunk.name === "string" &&
 							v.chunk.name.length > 0 &&
-							v.chunk.name === tv.chunk.name
+							v.chunk.file === tv.chunk.file && v.chunk.name === tv.chunk.name
 						)
 					);
 				}),
@@ -604,7 +604,7 @@ export function renderTechdebtHtml(
 				a.line - b.line,
 		)
 		.slice(0, 15);
-	const stateTop = stateCouplingOf(verdicts).slice(0, 15);
+	const stateTop = confirmedStateCouplingOf(verdicts).slice(0, 15);
 	const annotated = verdicts.filter((v) => v.provenance === "annotated").length;
 	const derived = verdicts.filter((v) => v.provenance === "derived").length;
 	const chainUncertain = verdicts.filter((v) => !v.chainCertain).length;
@@ -683,7 +683,7 @@ export function renderTechdebtHtml(
 	const bridgeRatio = g.knownEdges > 0 ? br.bridges.length / g.knownEdges : 1;
 	const topoShape = bridgeRatio > 0.7 ? "近树" : bridgeRatio < 0.3 ? "网状" : "混合";
 	const tcCoverage =
-		tc.production > 0 ? `${(tc.coverage * 100).toFixed(1)}%（${tc.covered}/${tc.production}）` : "无生产 chunk";
+		tc.status === "no-tests" ? "无测试入口 · 不可用" : tc.production > 0 ? `${(tc.coverage * 100).toFixed(1)}%（${tc.covered}/${tc.production}）${tc.status === "partial" ? " · 调用图不完整" : ""}` : "无生产 chunk";
 	const title = opts.title ?? "codeaudit 技术债报告";
 
 	return `<!DOCTYPE html>
@@ -774,7 +774,7 @@ td{padding:7px 9px;border-bottom:1px solid var(--br);white-space:nowrap;overflow
 <div class="topbar"><div class="topbar-in">
   <div class="brand">
     <h1>${esc(title)}</h1>
-    <div class="meta">${esc(opts.sub ?? "")} · ${n} chunks · ${stats.files} 文件 · ${esc(String(stats.cycles))} 环 · ${esc(opts.scannedAt ?? new Date().toISOString().slice(0, 19))}${opts.version ? ` · v${esc(opts.version)}` : ""}${opts.cachedFiles !== undefined ? ` · 缓存命中 ${esc(String(opts.cachedFiles))} 文件` : ""}</div>
+    <div class="meta">${esc(opts.sub ?? "")} · ${n} chunks · ${stats.files} 文件 · ${esc(String(stats.cycles??'—'))} 环 · ${esc(opts.scannedAt ?? new Date().toISOString().slice(0, 19))}${opts.version ? ` · v${esc(opts.version)}` : ""}${opts.cachedFiles !== undefined ? ` · 缓存命中 ${esc(String(opts.cachedFiles))} 文件` : ""}</div>
   </div>
   <div class="controls">
     <input id="q" class="search" type="search" placeholder="筛选符号 / 文件（自动展开）">

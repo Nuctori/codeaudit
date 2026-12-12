@@ -58,7 +58,7 @@ const fam = (v: Verdict): string | null => {
 };
 const sameFamily = (a: Verdict, b: Verdict): boolean => {
 	const na = fam(a);
-	return na !== null && na === fam(b);
+	return na !== null && na === fam(b) && a.chunk.file === b.chunk.file;
 };
 
 /**

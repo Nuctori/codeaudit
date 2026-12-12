@@ -23,16 +23,22 @@ function project(name: string, files: Record<string, string>): string {
 	}
 	return root;
 }
-function by(report: {
-	verdicts: { chunk: { file: string; name: string } }[];
-}): Map<string, { purity: number; effects: Set<string> }> {
-	const m = new Map();
-	for (const v of report.verdicts) m.set(`${v.chunk.file}::${v.chunk.name}`, v);
-	return m;
+type Report = Awaited<ReturnType<typeof scanProject>>;
+function by(report: Report) {
+	return new Map(report.verdicts.map(v => [v.chunk.file + '::' + v.chunk.name, v]));
+}
+
+// 语法扫描只允许未知哨兵；不仅禁止目标边，也禁止依靠名字传播目标的 IO。
+function unresolved(v: Report['verdicts'][number], member?: string) {
+	expect(v.purity).toBe(Purity.UNKNOWN);
+	expect([...v.chunk.calls]).toEqual(['?']);
+	expect(v.chunk.unknownSites).toBeGreaterThan(0);
+	if (member) expect(v.chunk.unknownCalls.map(c => c.attr)).toContain(member);
+	expect(v.effects.has('io')).toBe(false);
 }
 
 describe("迭代38 继承/多态（A）", () => {
-	it("C# 祖先解析：new Derived().Calc() → 基类方法真边（继承精度回收）", async () => {
+	it("C# 继承方法声明保留，链式调用不能据祖先名称判纯", async () => {
 		const root = project("inh-base", {
 			"Base.cs": [
 				"public class Base { public int Calc() { return 1; } }",
@@ -41,10 +47,12 @@ describe("迭代38 继承/多态（A）", () => {
 			].join("\n"),
 		});
 		const b = by(await scanProject(root));
-		expect(b.get("Base.cs::User.Run")!.purity).toBe(Purity.PURE);
+		expect(b.get('Base.cs::Base.Calc')!.purity).toBe(Purity.PURE);
+		expect(b.has('Base.cs::Derived')).toBe(true);
+		unresolved(b.get('Base.cs::User.Run')!, 'Calc');
 	});
 
-	it("C# 基类构造器并集：new D() 连 B 的 ctor（C# 基类 ctor 必执行，不连 = 假纯）", async () => {
+	it("C# 基类构造器保留直接 IO；不猜派生构造边", async () => {
 		const root = project("inh-ctor", {
 			"B.cs": [
 				'public class B { public B() { System.Console.WriteLine("io"); } }',
@@ -54,11 +62,12 @@ describe("迭代38 继承/多态（A）", () => {
 		});
 		const b = by(await scanProject(root));
 		const run = b.get("B.cs::User.Run")!;
-		expect(run.effects.has("io")).toBe(true);
-		expect(run.purity).toBe(Purity.IMPURE);
+		expect(b.get('B.cs::B.B')!.chunk.direct.has('io')).toBe(true);
+		expect(b.has('B.cs::D')).toBe(true);
+		unresolved(run);
 	});
 
-	it("C# 多态守卫（B7）：非 virtual 静态分派精确——子类 new 隐藏不改 Base.Run 的分派 → PURE", async () => {
+	it("隐藏与覆写均不可仅凭名称连到同名 Step", async () => {
 		const root = project("inh-poly", {
 			"P.cs": [
 				"public class Base {",
@@ -71,8 +80,9 @@ describe("迭代38 继承/多态（A）", () => {
 			].join("\n"),
 		});
 		const b = by(await scanProject(root));
-		// Step 非 virtual → C# 静态分派到 Base.Step（new 隐藏不参与）→ PURE（迭代39 B7 精度回收）
-		expect(b.get("P.cs::Base.Run")!.purity).toBe(Purity.PURE);
+		expect(b.get('P.cs::Base.Step')!.purity).toBe(Purity.PURE);
+		expect(b.get('P.cs::Derived.Step')!.chunk.direct.has('io')).toBe(true);
+		unresolved(b.get('P.cs::Base.Run')!, 'Step');
 	});
 
 	it("C# 多态守卫（B7）：virtual 族 + 子类覆写 io → 降 ?（H4 假纯洞闭合）", async () => {
@@ -88,11 +98,12 @@ describe("迭代38 继承/多态（A）", () => {
 			].join("\n"),
 		});
 		const b = by(await scanProject(root));
-		// Step virtual 且 Base 有子类 → 覆写不可证 → UNKNOWN（不 PURE）
-		expect(b.get("P.cs::Base.Run")!.purity).toBe(Purity.UNKNOWN);
+		expect(b.get('P.cs::Base.Step')!.purity).toBe(Purity.PURE);
+		expect(b.get('P.cs::Derived.Step')!.chunk.direct.has('io')).toBe(true);
+		unresolved(b.get('P.cs::Base.Run')!, 'Step');
 	});
 
-	it("C# 无子类的类：self 调用正常解析（降级只对被子类继承的类生效）", async () => {
+	it("无子类也不根据 this 绑定 Step", async () => {
 		const root = project("inh-nopoly", {
 			"P.cs": [
 				"public class Solo {",
@@ -102,10 +113,11 @@ describe("迭代38 继承/多态（A）", () => {
 			].join("\n"),
 		});
 		const b = by(await scanProject(root));
-		expect(b.get("P.cs::Solo.Run")!.purity).toBe(Purity.PURE);
+		expect(b.get('P.cs::Solo.Step')!.purity).toBe(Purity.PURE);
+		unresolved(b.get('P.cs::Solo.Run')!, 'Step');
 	});
 
-	it("Python MRO 反例（规则1）：全祖先并集——x: X 的 x.m() 必须含 C.m 的 io", async () => {
+	it("Python 多继承：保留两份 m 定义，不用祖先并集冒充 MRO", async () => {
 		const root = project("py-mro", {
 			"m.py": [
 				"class C:",
@@ -124,10 +136,9 @@ describe("迭代38 继承/多态（A）", () => {
 		});
 		const b = by(await scanProject(root));
 		const f = b.get("m.py::f")!;
-		// MRO = [X, A, C, B] → 真分派 C.m（io）。最近层并集（A,B）是欠近似 → 假纯。
-		// 规则1：全祖先并集 → 必须 IMPURE。
-		expect(f.effects.has("io")).toBe(true);
-		expect(f.purity).toBe(Purity.IMPURE);
+		expect(b.get('m.py::C.m')!.chunk.direct.has('io')).toBe(true);
+		expect(b.get('m.py::B.m')!.purity).toBe(Purity.PURE);
+		unresolved(f, 'm');
 	});
 
 	it("动态 extends（A3 健全版）：语言内存在动态 extends → 多态分派整体 ?", async () => {
@@ -144,7 +155,7 @@ describe("迭代38 继承/多态（A）", () => {
 		expect(b.get("d.ts::f")!.purity).toBe(Purity.UNKNOWN);
 	});
 
-	it("H6 内建子类守卫：项目内 class MyList(list) 覆写 append → 参数 list 表判定 ?", async () => {
+	it("Python 覆写 append：参数容器保留变异风险，不传播覆写的 IO", async () => {
 		const root = project("h6", {
 			"h.py": [
 				"class MyList(list):",
@@ -155,8 +166,13 @@ describe("迭代38 继承/多态（A）", () => {
 			].join("\n"),
 		});
 		const b = by(await scanProject(root));
-		// list 被项目类继承且 append 被覆写 → 表判纯不健全 → UNKNOWN（不 PURE）
-		expect(b.get("h.py::f")!.purity).toBe(Purity.UNKNOWN);
+		const f = b.get('h.py::f')!;
+		expect(b.get('h.py::MyList.append')!.chunk.direct.has('io')).toBe(true);
+		expect(f.chunk.direct.has('state')).toBe(true);
+		expect(f.purity).toBe(Purity.IMPURE);
+		expect(f.effects.has('io')).toBe(false);
+		expect([...f.chunk.calls]).toEqual(['?']);
+		expect(f.chunk.unknownCalls.map(c => c.attr)).toContain('append');
 	});
 });
 
@@ -178,7 +194,7 @@ describe("迭代38 mutate 语义统一（B）", () => {
 		expect(g.purity).toBe(Purity.IMPURE); // 下标写既有语义
 	});
 
-	it("B1 规则5：sort 回调义务保留——d.sort(key=write_file) → state + io 传导", async () => {
+	it("sort 的直接变异与回调体 IO 分离，不猜回调边", async () => {
 		const root = project("py-sort", {
 			"s.py": [
 				"def write_file(x):",
@@ -189,9 +205,11 @@ describe("迭代38 mutate 语义统一（B）", () => {
 		});
 		const b = by(await scanProject(root));
 		const f = b.get("s.py::f")!;
-		// mutate → state；sort 在 builtinTypeEffects 标 hof → 回调边 → io 原子保留（S2/S3）
-		expect(f.effects.has("state")).toBe(true);
-		expect(f.effects.has("io")).toBe(true);
+		expect(f.effects.has('state')).toBe(true);
+		expect(b.get('s.py::write_file')!.chunk.direct.has('io')).toBe(true);
+		expect([...f.chunk.calls]).toEqual(['?']);
+		expect(f.chunk.unknownCalls.map(c => c.attr)).toContain('sort');
+		expect(f.effects.has('io')).toBe(false);
 		expect(f.purity).toBe(Purity.IMPURE);
 	});
 
@@ -207,7 +225,7 @@ describe("迭代38 mutate 语义统一（B）", () => {
 });
 
 describe("迭代39 缺口闭合", () => {
-	it("P0-1/B11：字段初始化器 io → new B() IMPURE（隐式 ctor 纯的前提收紧）", async () => {
+	it("实例初始化器的 IO 保留在类块；不假设隐式 ctor 为纯", async () => {
 		const root = project("field-init", {
 			"F.cs": [
 				"public class B { int x = System.Console.ReadLine().Length; }",
@@ -216,11 +234,11 @@ describe("迭代39 缺口闭合", () => {
 		});
 		const b = by(await scanProject(root));
 		const run = b.get("F.cs::User.Run")!;
-		expect(run.effects.has("io")).toBe(true);
-		expect(run.purity).toBe(Purity.IMPURE);
+		expect(b.get('F.cs::B')!.chunk.direct.has('io')).toBe(true);
+		unresolved(run);
 	});
 
-	it("P0-1/B11 基类字段初始化器：new D() 连基类 class chunk（闭包覆盖）", async () => {
+	it("基类字段 IO 不跨派生构造调用传播", async () => {
 		const root = project("field-init-base", {
 			"F.cs": [
 				"public class B { int x = System.Console.ReadLine().Length; }",
@@ -230,11 +248,12 @@ describe("迭代39 缺口闭合", () => {
 		});
 		const b = by(await scanProject(root));
 		const run = b.get("F.cs::User.Run")!;
-		expect(run.effects.has("io")).toBe(true);
-		expect(run.purity).toBe(Purity.IMPURE);
+		expect(b.get('F.cs::B')!.chunk.direct.has('io')).toBe(true);
+		expect(b.has('F.cs::D')).toBe(true);
+		unresolved(run);
 	});
 
-	it("B9：moduleBindings 接继承——export const db = new D(); db.baseMethod() → 基类方法边", async () => {
+	it("Python 跨模块继承：导入 db 不证明 query 所属类", async () => {
 		const root = project("mb-inh", {
 			"m.py": [
 				"class Base:",
@@ -247,8 +266,8 @@ describe("迭代39 缺口闭合", () => {
 			"use.py": ["from m import db", "def f():", "    db.query()"].join("\n"),
 		});
 		const b = by(await scanProject(root));
-		// 迭代39 前：D.query 未声明 → ?；迭代39 B9：祖先闭包并集 → Base.query io 传导
-		expect(b.get("use.py::f")!.purity).toBe(Purity.IMPURE);
+		expect(b.get('m.py::Base.query')!.chunk.direct.has('io')).toBe(true);
+		unresolved(b.get('use.py::f')!, 'query');
 	});
 
 	it("B10：mutate 写位置进 stateDeps——读者通过 --state 耦合图可见参数容器变异", async () => {
@@ -269,7 +288,7 @@ describe("迭代39 缺口闭合", () => {
 		expect(writeV!.chunk.stateWrites.includes("d")).toBe(true);
 	});
 
-	it("独立审计必修 1：显式 ctor + 字段初始化器并存 → new B() IMPURE（并集非 XOR）", async () => {
+	it("静态初始化与显式 ctor 分离；new B 不猜测任一隐式边", async () => {
 		const root = project("ctor-field-union", {
 			"F.cs": [
 				'public class B { static int x = System.Console.ReadLine().Length; public B() { } }',
@@ -278,8 +297,9 @@ describe("迭代39 缺口闭合", () => {
 		});
 		const b = by(await scanProject(root));
 		const run = b.get("F.cs::User.Run")!;
-		expect(run.effects.has("io")).toBe(true);
-		expect(run.purity).toBe(Purity.IMPURE);
+		expect(b.get('F.cs::B.<static-init>')!.chunk.direct.has('io')).toBe(true);
+		expect(b.get('F.cs::B.B')!.purity).toBe(Purity.PURE);
+		unresolved(run);
 	});
 
 	it("独立审计必修 2：接口作静态类型接收者 → 降 ?（接口分派恒动态，不标 virtual = 假纯）", async () => {

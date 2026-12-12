@@ -14,7 +14,7 @@ const mk = (tag: string, files: Record<string, string>) => {
 };
 
 describe("迭代52-r3 链式返回 + G1 守卫", () => {
-	it("StringBuilder 链式：两环都解析（返回表——无 <unresolved>）；局部链第二环 state 过近似", async () => {
+	it("StringBuilder 局部变量：链式 Append 和 ToString 不能推出类型或共享写入", async () => {
 		const dir = mk("r3-sb-", {
 			"C.cs": `using System.Text;
 public class C {
@@ -30,14 +30,10 @@ public class C {
 			const res = await scanProject(dir, { useCache: false });
 			const m = res.verdicts.find((v) => v.chunk.name === "C.M")!;
 			expect(m).toBeDefined();
-			// 链式两环解析成功：无 <unresolved>（返回表）
-			expect(m.chunk.unknownSites).toBe(0);
-			expect([...m.chunk.calls].some((t) => t.includes("<unresolved>"))).toBe(
-				false,
-			);
-			// 局部链第二环 mutator 检查 → state 过近似（方向安全，参数共享链 S1 保护）
-			expect(m.purity).toBe(Purity.IMPURE);
-			expect(m.effects.has("state")).toBe(true);
+			expect(m.chunk.unknownCalls.map(c => c.attr)).toEqual(expect.arrayContaining(['Append','ToString']));
+			expect([...m.chunk.calls]).toEqual(['?']);
+			expect(m.purity).toBe(Purity.UNKNOWN);
+			expect(m.effects.has('state')).toBe(false);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

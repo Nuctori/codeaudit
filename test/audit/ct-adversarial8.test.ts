@@ -208,9 +208,7 @@ describe("law:fixpoint（A6-inner 机检证书）", () => {
 // law:functoriality —— 迭代56 同名类作用域化闭合（构造器/静态/self 三路径）
 // ---------------------------------------------------------------------------
 describe("law:functoriality（同名类作用域化：ctor/static 路径）", () => {
-	it("C# 构造器路径：new Svc() 跨文件同名类 = 命名空间作用域（轮9 修正——文件作用域化不适用于 C#："
-		+ "partial 类跨文件 ctor 必需并集，轮8 作用域化在 partial 下回退永不触发 → S1 假纯实证；"
-		+ "本 fixture 为非法 C#（同 namespace 非 partial 同名类 = 编译错误），并集过近似是 S2 方向安全选择）", async () => {
+	it("C# 同命名空间重复非 partial 类非法；无索引不猜 ctor、不吞真实 io", async () => {
 		const root = join(dir, "f1-ctor");
 		mkdirSync(root, { recursive: true });
 		writeFileSync(
@@ -224,8 +222,7 @@ describe("law:functoriality（同名类作用域化：ctor/static 路径）", ()
 			].join("\n"),
 		);
 		const aloneA = await scanProject(root);
-		// 并图：b.cs 同名类带 io 构造器——C# 命名空间作用域（globalClasses 并集，classEntriesFor
-		// fileScoped=false）：b.cs 构造器 io 必须传播（S1 永不假纯；并集 = S2 过近似方向安全）
+		// 增加同名类及有副作用的构造器不能为原调用凭空建立并集边。
 		writeFileSync(
 			join(root, "b.cs"),
 			[
@@ -242,10 +239,12 @@ describe("law:functoriality（同名类作用域化：ctor/static 路径）", ()
 		const makeAlone = aloneA.verdicts.find(
 			(v) => v.chunk.name === "Svc.Make",
 		)!;
-		expect(makeAlone.purity).toBe(Purity.PURE); // 单项目：本文件 ctor 空 → 纯
-		// 并集语义下 a.cs 判定可因同命名空间同名类成员变化（S2 过近似），S1 永不假纯：
-		// b.cs 构造器 io 必须使 new Svc() 判 IMPURE（轮8 文件作用域化曾判 PURE = S1 违反）
-		expect(make.purity).toBe(Purity.IMPURE);
+		for (const v of [makeAlone,make]) {
+			expect(v.purity).toBe(Purity.UNKNOWN);
+			expect([...v.chunk.calls]).toEqual([UNKNOWN_TARGET]);
+			expect(v.effects.has("io")).toBe(false);
+			expect(v.chunk.unknownCalls.map(c=>c.attr)).toContain("H");
+		}
 		// b.cs 自身判定不受 a.cs 影响
 		const ctorB = joint.verdicts.find(
 			(v) => v.chunk.file === "b.cs" && v.chunk.name === "Svc.Svc",
@@ -253,7 +252,7 @@ describe("law:functoriality（同名类作用域化：ctor/static 路径）", ()
 		expect(ctorB.purity).toBe(Purity.IMPURE);
 	});
 
-	it("Python 静态成员路径：Svc.helper(None) 在并图下只解析本文件类成员（resolveObjDispatch 作用域）", async () => {
+	it("Python：无索引下并入同名类不改变静态和实例成员调用的不确定性", async () => {
 		const root = join(dir, "f2-static");
 		mkdirSync(root, { recursive: true });
 		writeFileSync(
@@ -287,7 +286,10 @@ describe("law:functoriality（同名类作用域化：ctor/static 路径）", ()
 				(c) => c.chunk.name === name,
 			)!;
 			expect(v.purity).toBe(alone.purity); // 函子律
-			expect(v.purity).toBe(Purity.PURE); // 旧并集语义下 helper 并集会引 b.py print → IMPURE
+			expect(v.purity).toBe(Purity.UNKNOWN);
+			expect(v.chunk.unknownCalls.map(c=>c.attr)).toContain("helper");
+			expect([...v.chunk.calls]).toEqual([UNKNOWN_TARGET]);
+			expect(v.effects.has("io")).toBe(false);
 		}
 		// b.py 的 helper 自身仍 IMPURE（作用域化不吞异文件判定）
 		const helperB = joint.verdicts.find(

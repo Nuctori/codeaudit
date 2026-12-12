@@ -1,12 +1,13 @@
+import { scanIndexed } from "../scip-fixture";
 import { describe, expect, it } from "vitest";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { scanProject, changedImpact } from "../../src/index";
 
-/** D-092 回归：定时器/数组方法回调建边（迭代14 视角 4 F1——setTimeout 异步边真实生效）。 */
+/** Ordinary argument references are not calls, even with a SCIP symbol occurrence. */
 describe("HOF 异步边（D-092）", () => {
-	it("setTimeout 回调在反向闭包可见（S4）", async () => {
+	it("setTimeout 回调引用不伪造调用边", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "hof1-"));
 		writeFileSync(
 			join(dir, "t.js"),
@@ -16,7 +17,12 @@ describe("HOF 异步边（D-092）", () => {
 		const mod = r.verdicts.find((v) => v.chunk.name === "<module>");
 		const handler = r.verdicts.find((v) => v.chunk.name === "handler");
 		expect(handler).toBeDefined();
-		expect(mod!.chunk.calls.has(handler!.chunk.key)).toBe(true); // 异步边建了
+		expect(mod!.chunk.calls.has(handler!.chunk.key)).toBe(false);
+		expect(mod!.chunk.calls.has('?')).toBe(true);
+		const indexed = await scanIndexed(dir, [['t.js','handler','t.js','handler',1]]);
+		const entry = indexed.verdicts.find(v=>v.chunk.name==='<module>')!;
+		expect(entry.chunk.calls.has(handler!.chunk.key)).toBe(false);
+		expect(entry.chunk.unknownSites).toBeGreaterThan(0);
 		rmSync(dir, { recursive: true, force: true });
 	});
 
@@ -25,12 +31,12 @@ describe("HOF 异步边（D-092）", () => {
 		writeFileSync(join(dir, "t.js"), "setTimeout(doesNotExist, 100);\n");
 		const r = await scanProject(dir, { useCache: false });
 		const mod = r.verdicts.find((v) => v.chunk.name === "<module>");
-		// addArgEdges 的 hofAlwaysArgs 分支只加 calls 不加 unknownSites（既有口径）——断言 ? 在 calls
+		expect(mod!.chunk.unknownSites).toBeGreaterThan(0);
 		expect(mod!.chunk.calls.has("?")).toBe(true);
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	it("字面量数组 HOF 回调建边（[1,2].map(cb) 走 receiver 分支）", async () => {
+	it("字面量数组 HOF 只传递回调引用（[1,2].map(cb) 走 receiver 分支）", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "hof3-"));
 		writeFileSync(
 			join(dir, "t.js"),
@@ -39,11 +45,15 @@ describe("HOF 异步边（D-092）", () => {
 		const r = await scanProject(dir, { useCache: false });
 		const mod = r.verdicts.find((v) => v.chunk.name === "<module>");
 		const cb = r.verdicts.find((v) => v.chunk.name === "cb");
-		expect(mod!.chunk.calls.has(cb!.chunk.key)).toBe(true);
+		expect(mod!.chunk.calls.has(cb!.chunk.key)).toBe(false);
+		const indexed = await scanIndexed(dir, [['t.js','cb','t.js','cb',1],['t.js','cb','t.js','cb',2]]);
+		const entry = indexed.verdicts.find(v=>v.chunk.name==='<module>')!;
+		expect(entry.chunk.calls.has(cb!.chunk.key)).toBe(false);
+		expect(entry.chunk.calls.has('?')).toBe(true);
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	it("changedImpact 含定时器调度（迭代14 视角 4 发现：handler 改动 → main 在影响面）", async () => {
+	it("changedImpact 不将传参引用计为调用，显式调用进入影响面", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "hof4-"));
 		writeFileSync(
 			join(dir, "main.js"),
@@ -56,11 +66,19 @@ describe("HOF 异步边（D-092）", () => {
 		);
 		const r = await scanProject(dir, { useCache: false });
 		const impact = changedImpact(r.verdicts, new Set(["handler.js"]));
-		expect(impact.affected.some((c) => c.file.endsWith("main.js"))).toBe(true);
+		expect(impact.affected.some((c) => c.file.endsWith("main.js"))).toBe(false);
+		writeFileSync(join(dir,'direct.js'), "const {handler} = require('./handler');\nhandler();\n");
+		const indexed = await scanIndexed(dir, [
+			['main.js','handler','handler.js','handler',2],
+			['direct.js','handler','handler.js','handler',2],
+		]);
+		const files=changedImpact(indexed.verdicts, new Set(['handler.js'])).affected.map(c=>c.file);
+		expect(files).toContain('direct.js');
+		expect(files).not.toContain('main.js');
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	it("CJS 解构 require 回调建边（迭代15 盲区修复）", async () => {
+	it("CJS 解构 require 回调别名不形成调用边", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "hof5-"));
 		writeFileSync(
 			join(dir, "main.js"),
@@ -74,9 +92,12 @@ describe("HOF 异步边（D-092）", () => {
 		const main = r.verdicts.find((v) => v.chunk.file.endsWith("main.js"));
 		const go = r.verdicts.find((v) => v.chunk.name === "go");
 		const run = r.verdicts.find((v) => v.chunk.name === "run");
-		expect(main!.chunk.calls.has(go!.chunk.key)).toBe(true);
-		expect(main!.chunk.calls.has(run!.chunk.key)).toBe(true);
-		expect(main!.chunk.calls.has("?")).toBe(false);
+		expect(main!.chunk.calls.has(go!.chunk.key)).toBe(false);
+		expect(main!.chunk.calls.has(run!.chunk.key)).toBe(false);
+		expect(main!.chunk.calls.has("?")).toBe(true);
+		const indexed = await scanIndexed(dir,[['main.js','go','handler.js','go'],['main.js','renamed','handler.js','run']]);
+		const entry = indexed.verdicts.find(v=>v.chunk.file==='main.js')!;
+		expect([...entry.chunk.calls]).toEqual(['?']);
 		rmSync(dir, { recursive: true, force: true });
 	});
 

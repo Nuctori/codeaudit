@@ -6,7 +6,19 @@ import { scanProject, analyzeChange, compareReports } from "../../src/index";
 import { influenceAnalysis } from "../../src/core/influence";
 import { annotationBudget, annotationCurve } from "../../src/core/influence";
 import { Purity, type Verdict } from "../../src/core/types";
+import {scanIndexed, fixtureIndex} from '../scip-fixture';
 
+// Syntactic evidence is local: a declaration or callback argument alone is not a call edge.
+function unresolved(v:Verdict){
+ expect(v.chunk.calls,v.chunk.name).toEqual(new Set(['?']));
+ expect(v.chunk.unknownSites).toBeGreaterThan(0);
+ expect(v.purity).toBe(Purity.UNKNOWN);
+}
+function indexedChange(root:string,changed:string[],edges:Parameters<typeof fixtureIndex>[1]){
+ const scip=join(root,'index.scip');
+ writeFileSync(scip,fixtureIndex(root,edges));
+ return analyzeChange(root,changed,{useCache:false,scip});
+}
 /**
  * 维度 21-25：语言特性覆盖。
  * 每个特性断言"当前定义的诚实行为"，防止静默回归。
@@ -74,10 +86,10 @@ describe("维度21: Python 特性", () => {
 
 		// async 函数是 chunk；内部 print → io
 		expect(b.get("feat.py::fetch_data")!.purity).toBe(Purity.IMPURE);
-		// 装饰器调用 deco 建边（deco 纯）
+		// 直接 print 的证据不依赖装饰器绑定
 		expect(b.get("feat.py::fetch_data")!.chainCertain).toBe(true);
-		// lambda 不是 chunk，sorted 是纯内置
-		expect(b.get("feat.py::use_lambda")!.purity).toBe(Purity.PURE);
+		// HOF 参数无调用证据，不能由 sorted 推断纯度
+		unresolved(b.get("feat.py::use_lambda")!);
 		// 嵌套函数 wrapper 是独立 chunk
 		expect(b.get("feat.py::wrapper")).toBeDefined();
 		// open(...) 直接效应
@@ -92,7 +104,7 @@ describe("维度21: Python 特性", () => {
 			"pkg/core.py": "def main():\n    return 1\n",
 			"pkg/user.py": "from . import main\n\ndef run():\n    return main()\n",
 		});
-		const b = by(await scanProject(root));
+		const b = by(await scanIndexed(root, [["pkg/user.py","main","pkg/core.py","main"]]));
 		expect(b.get("pkg/user.py::run")!.purity).toBe(Purity.PURE);
 		expect(b.get("pkg/user.py::run")!.chainCertain).toBe(true);
 	});
@@ -142,10 +154,10 @@ describe("维度23: JavaScript 特性", () => {
 			"destructured.js":
 				'const { go } = require("./lib");\nfunction use() { return go(); }\nmodule.exports = { use };\n',
 		});
-		const b = by(await scanProject(root));
+		const b = by(await scanIndexed(root, [["destructured.js","go","lib.js","go"]]));
 		// require 重命名后 fs2 仍是命名空间绑定 → fs 表命中
 		expect(b.get("renamed.js::w")!.purity).toBe(Purity.IMPURE);
-		// 解构 require（定义性事实族 D）：{ go } 绑定到 lib.go → 真边 → 确定性 PURE（go 纯函数）
+		// 精确的 SCIP 引用将解构别名绑定到 lib.go。
 		const use = b.get("destructured.js::use")!;
 		expect(use.purity).toBe(Purity.PURE);
 	});
@@ -232,14 +244,16 @@ describe("OO 健全性回归：假纯修复", () => {
 		expect(b.get("app.ts::run")!.purity).toBe(Purity.UNKNOWN);
 	});
 
-	it("同名方法冲突 → 并集边（迭代37 P1-3：全候选效应并集，S1/S2/S3 可证安全）", async () => {
+	it("同名方法没有索引时不能把多个定义并入调用方", async () => {
 		const root = project("oopoly", {
 			"poly.py":
 				"class C:\n    def m(self):\n        print('a')\n    def m(self):\n        print('b')\n    def run(self):\n        self.m()\n",
 		});
-		const b = by(await scanProject(root));
-		// 两个重载 m 均 print（io）→ 并集 {io} → IMPURE（原记未知，现并集边确定判定）
-		expect(b.get("poly.py::C.run")!.purity).toBe(Purity.IMPURE);
+		const report=await scanProject(root);
+		const methods=report.verdicts.filter(v=>v.chunk.name==='C.m');
+		expect(methods).toHaveLength(2);
+		for(const method of methods)expect(method.chunk.direct.has('io')).toBe(true);
+		unresolved(by(report).get('poly.py::C.run')!);
 	});
 });
 
@@ -287,23 +301,25 @@ describe("公理4：令牌级规范化（身份即内容）", () => {
 });
 
 describe("HOF 回调边（map/filter 吞回调效应修复）", () => {
-	it("map(warn, xs) 中 warn 的 io 效应传播到调用方", async () => {
+	it("map(warn, xs) 不假纯、不从实参名推断调用方已执行 warn", async () => {
 		const root = project("hof1", {
 			"hof.py":
 				"def warn(x):\n    print(x)\n\ndef run(xs):\n    return list(map(warn, xs))\n",
 		});
 		const b = by(await scanProject(root));
-		expect(b.get("hof.py::warn")!.purity).toBe(Purity.IMPURE);
-		expect(b.get("hof.py::run")!.purity).toBe(Purity.IMPURE); // 修复前 PURE（假纯）
+
+		expect(b.get('hof.py::warn')!.purity).toBe(Purity.IMPURE);
+		unresolved(b.get('hof.py::run')!);
 	});
 
-	it("sorted(xs, key=warn) 关键字实参同样保留效应", async () => {
+	it("sorted(xs, key=warn) 关键字实参缺少回调边时不假纯", async () => {
 		const root = project("hof2", {
 			"hof.py":
 				"def warn(x):\n    print(x)\n\ndef run2(xs):\n    return sorted(xs, key=warn)\n",
 		});
 		const b = by(await scanProject(root));
-		expect(b.get("hof.py::run2")!.purity).toBe(Purity.IMPURE);
+		expect(b.get('hof.py::warn')!.purity).toBe(Purity.IMPURE);
+		unresolved(b.get('hof.py::run2')!);
 	});
 
 	it("functools.reduce 模块成员 HOF", async () => {
@@ -312,7 +328,8 @@ describe("HOF 回调边（map/filter 吞回调效应修复）", () => {
 				"import functools\ndef warn(a, b):\n    print(a)\n    return b\n\ndef run3(xs):\n    return functools.reduce(warn, xs, 0)\n",
 		});
 		const b = by(await scanProject(root));
-		expect(b.get("hof.py::run3")!.purity).toBe(Purity.IMPURE);
+		expect(b.get('hof.py::warn')!.purity).toBe(Purity.IMPURE);
+		unresolved(b.get('hof.py::run3')!);
 	});
 
 	it("Array.from(xs, cb) TS 全局 HOF", async () => {
@@ -321,7 +338,8 @@ describe("HOF 回调边（map/filter 吞回调效应修复）", () => {
 				"function cb(x: number) { console.log(x); return x; }\nexport function run4(xs: number[]) { return Array.from(xs, cb); }\n",
 		});
 		const b = by(await scanProject(root));
-		expect(b.get("hof.ts::run4")!.purity).toBe(Purity.IMPURE);
+		expect(b.get('hof.ts::cb')!.purity).toBe(Purity.IMPURE);
+		unresolved(b.get('hof.ts::run4')!);
 	});
 });
 
@@ -331,13 +349,13 @@ describe("标注回读（AI 标注闭环注入端）", () => {
 			"a.py":
 				"import weirdlib\ndef source():\n    weirdlib.run()\ndef caller():\n    source()\n",
 		});
-		const r0 = await scanProject(root);
+		const r0 = await scanIndexed(root, [["a.py","source","a.py","source"]]);
 		const src = r0.verdicts.find((v) => v.chunk.name === "source")!;
 		expect(src.purity).toBe(Purity.UNKNOWN);
 		expect(r0.verdicts.find((v) => v.chunk.name === "caller")!.purity).toBe(
 			Purity.UNKNOWN,
 		);
-		const r1 = await scanProject(root, {
+		const r1 = await scanIndexed(root, [["a.py","source","a.py","source"]], {
 			annotations: new Map([[src.chunk.id, "PURE"]]),
 		});
 		expect(r1.verdicts.find((v) => v.chunk.name === "source")!.purity).toBe(
@@ -353,13 +371,13 @@ describe("标注回读（AI 标注闭环注入端）", () => {
 			"a.py":
 				"import weirdlib\ndef pure_fn():\n    return 1\ndef source():\n    weirdlib.run()\ndef caller():\n    source()\n",
 		});
-		const r0 = await scanProject(root);
+		const r0 = await scanIndexed(root, [["a.py","source","a.py","source"]]);
 		// 无标注：全部 PURE 为 static（机器证明），台账零
 		expect(r0.stats.provenance).toEqual({ annotated: 0, derived: 0 });
 		for (const v of r0.verdicts)
 			if (v.purity === Purity.PURE) expect(v.provenance).toBe("static");
 		const src = r0.verdicts.find((v) => v.chunk.name === "source")!;
-		const r1 = await scanProject(root, {
+		const r1 = await scanIndexed(root, [["a.py","source","a.py","source"]], {
 			annotations: new Map([[src.chunk.id, "PURE"]]),
 		});
 		const b = by(r1);
@@ -391,9 +409,9 @@ describe("标注回读（AI 标注闭环注入端）", () => {
 			"a.py":
 				"import weirdlib\ndef source():\n    weirdlib.run()\ndef caller():\n    source()\n",
 		});
-		const r0 = await scanProject(root);
+		const r0 = await scanIndexed(root, [["a.py","source","a.py","source"]]);
 		const src = r0.verdicts.find((v) => v.chunk.name === "source")!;
-		const r1 = await scanProject(root, {
+		const r1 = await scanIndexed(root, [["a.py","source","a.py","source"]], {
 			annotations: new Map([[src.chunk.id, "IMPURE"]]),
 		});
 		expect(r1.verdicts.find((v) => v.chunk.name === "source")!.purity).toBe(
@@ -411,7 +429,7 @@ describe("迭代1：影响面方向 + 模块导出面解析（D 四件套）", (
 			"a.py": "import b\ndef a():\n    b.source()\n",
 			"b.py": "import weirdlib\ndef source():\n    weirdlib.run()\n",
 		});
-		const r = await scanProject(root);
+		const r = await scanIndexed(root, [["a.py","source","b.py","source"]]);
 		const chunks = r.verdicts.map((v) => v.chunk);
 		const infl = influenceAnalysis(chunks);
 		const bKey = chunks.find(
@@ -426,7 +444,8 @@ describe("迭代1：影响面方向 + 模块导出面解析（D 四件套）", (
 				"class UI {\n  log(x: string) { console.log(x); }\n  build(xs: string[]) { return Array.from(xs, this.log); }\n}\n",
 		});
 		const b = by(await scanProject(root));
-		expect(b.get("ui.ts::UI.build")!.purity).toBe(Purity.IMPURE);
+		expect(b.get('ui.ts::UI.log')!.purity).toBe(Purity.IMPURE);
+		unresolved(b.get('ui.ts::UI.build')!);
 	});
 
 	it("from-import 类成员：from db import Conn; Conn.open() → 真边", async () => {
@@ -434,7 +453,7 @@ describe("迭代1：影响面方向 + 模块导出面解析（D 四件套）", (
 			"db.py": "class Conn:\n    def open(self):\n        print('io')\n",
 			"use.py": "from db import Conn\ndef run():\n    Conn.open(Conn())\n",
 		});
-		const b = by(await scanProject(root));
+		const b = by(await scanIndexed(root, [["use.py","open","db.py","open"]]));
 		expect(b.get("use.py::run")!.purity).toBe(Purity.IMPURE);
 	});
 
@@ -455,7 +474,7 @@ describe("迭代1：影响面方向 + 模块导出面解析（D 四件套）", (
 			"use.ts":
 				"import { b } from './barrel';\nexport function run() { b(); }\n",
 		});
-		const b = by(await scanProject(root));
+		const b = by(await scanIndexed(root, [["use.ts","b","lib.ts","a"]]));
 		expect(b.get("use.ts::run")!.purity).toBe(Purity.IMPURE);
 	});
 
@@ -466,7 +485,7 @@ describe("迭代1：影响面方向 + 模块导出面解析（D 四件套）", (
 			"use.ts":
 				"import { ns } from './barrel';\nexport function run() { ns.go(); }\n",
 		});
-		const b = by(await scanProject(root));
+		const b = by(await scanIndexed(root, [["use.ts","go","lib.ts","go"]]));
 		expect(b.get("use.ts::run")!.purity).toBe(Purity.IMPURE);
 	});
 
@@ -476,7 +495,7 @@ describe("迭代1：影响面方向 + 模块导出面解析（D 四件套）", (
 			"pkg/__init__.py": "",
 			"main.py": "import pkg.a\ndef run():\n    pkg.a.fn()\n",
 		});
-		const b = by(await scanProject(root));
+		const b = by(await scanIndexed(root, [["main.py","fn","pkg/a.py","fn"]]));
 		expect(b.get("main.py::run")!.purity).toBe(Purity.IMPURE);
 	});
 
@@ -529,7 +548,7 @@ describe("标注会计：? 多重性 + 标注曲线", () => {
 			"a.py": "import b\ndef a():\n    b.source()\n",
 			"b.py": "import weirdlib\ndef source():\n    weirdlib.run()\n",
 		});
-		const r = await scanProject(root);
+		const r = await scanIndexed(root, [["a.py","source","b.py","source"]]);
 		const chunks = r.verdicts.map((v) => v.chunk);
 		const budget = annotationBudget(chunks);
 		const bKey = chunks.find(
@@ -564,13 +583,14 @@ describe("步骤2：字面量接收者（三方评审最小形态）", () => {
 		expect(b.get("a.py::b")!.purity).toBe(Purity.UNKNOWN); // join 对参数 __iter__ 分派 → 层 2 表外
 	});
 
-	it("数组字面量 HOF：cb 的 io 经 [1,2,3].map(cb) 传播，不被本地同名 map 劫持", async () => {
+	it("数组字面量 HOF：map(log) 既不绑定本地 map，也不猜测回调边", async () => {
 		const root = project("lit3", {
 			"lib.ts":
 				"function map(xs: number[], cb: any) { return xs; }\nexport function log(x: number) { console.log(x); }\nexport function run(xs: number[]) { return [1, 2, 3].map(log); }\n",
 		});
 		const b = by(await scanProject(root));
-		expect(b.get("lib.ts::run")!.purity).toBe(Purity.IMPURE); // 经 log 的 io；本地 map 未被错连
+		expect(b.get('lib.ts::log')!.purity).toBe(Purity.IMPURE);
+		unresolved(b.get('lib.ts::run')!);
 	});
 
 	it("template 字面量：插值内调用的 io 独立捕获", async () => {
@@ -578,7 +598,7 @@ describe("步骤2：字面量接收者（三方评审最小形态）", () => {
 			"a.ts":
 				"export function danger() { console.log('x'); }\nexport function run(n: number) { return `${danger()}`.trim(); }\n",
 		});
-		const b = by(await scanProject(root));
+		const b = by(await scanIndexed(root, [["a.ts","danger","a.ts","danger"]]));
 		expect(b.get("a.ts::run")!.purity).toBe(Purity.IMPURE);
 	});
 
@@ -675,14 +695,14 @@ describe("公理审计修复：健全性缺口（A6 形式化后的通道闭合�
 		expect(b.get("a.py::f")!.purity).toBe(Purity.UNKNOWN); // math 是参数 → 遮蔽 import
 	});
 
-	it("构造器体 io 并入 class chunk（S1 修复）：def f(): return Conn() → IMPURE", async () => {
+	it("Python 构造器自身有 io，缺少索引时不伪造类调用边", async () => {
 		const root = project("ctorio", {
 			"a.py":
 				"class Conn:\n    def __init__(self):\n        print('io')\ndef f():\n    return Conn()\n",
 		});
 		const b = by(await scanProject(root));
-		expect(b.get("a.py::f")!.purity).toBe(Purity.IMPURE);
-		expect(b.get("a.py::Conn")!.purity).toBe(Purity.IMPURE); // 类 chunk 含构造器效应
+		unresolved(b.get('a.py::f')!);
+		expect(b.get('a.py::Conn.__init__')!.chunk.direct.has('io')).toBe(true);
 	});
 
 	it("熵/时钟/PRNG 判 io（跨语言一致）：crypto.randomBytes / datetime.now / Date.now / Math.random / secrets", async () => {
@@ -730,23 +750,27 @@ describe("公理审计修复：健全性缺口（A6 形式化后的通道闭合�
 		expect(b.get("a.py::f")!.purity).toBe(Purity.UNKNOWN); // 修复前 PURE（调用被吞）
 	});
 
-	it("from-import HOF 回调边（迭代2 维护）：from functools import reduce; reduce(write, xs) → IMPURE", async () => {
+	it("from functools import reduce：回调实参不能证明调用边，调用方不假纯", async () => {
 		const root = project("hoffrom", {
 			"a.py":
 				"from functools import reduce\ndef write(x):\n    print(x)\ndef f(xs):\n    return reduce(write, xs)\n",
 		});
 		const b = by(await scanProject(root));
-		expect(b.get("a.py::f")!.purity).toBe(Purity.IMPURE); // write 的 io 经回调边保留
+		expect(b.get('a.py::write')!.purity).toBe(Purity.IMPURE);
+		unresolved(b.get('a.py::f')!);
 	});
 
-	it("TS 构造器效应（迭代3 B1）：new Conn() 构造器 io 传播 → IMPURE（与 Python S1 同构）", async () => {
+	it("TS 构造器不污染类声明；显式索引连接 new 与 constructor 后传播 io", async () => {
 		const root = project("tsctor", {
 			"a.ts":
 				"export class Conn {\n  constructor() { console.log('io'); }\n}\nexport function f() { return new Conn(); }\n",
 		});
 		const b = by(await scanProject(root));
-		expect(b.get("a.ts::Conn")!.purity).toBe(Purity.IMPURE);
-		expect(b.get("a.ts::f")!.purity).toBe(Purity.IMPURE); // 修复前 PURE（new_expression 不是 call 节点）
+		expect(b.get('a.ts::Conn.constructor')!.chunk.direct.has('io')).toBe(true);
+		expect(b.get('a.ts::Conn')!.chunk.direct.size).toBe(0);
+		unresolved(b.get('a.ts::f')!);
+		const indexed=by(await scanIndexed(root,[['a.ts','Conn','a.ts','constructor']]));
+		expect(indexed.get('a.ts::f')!.purity).toBe(Purity.IMPURE);
 	});
 
 	it("H1 行粒度（迭代55 + iter54-r5 语义修正）：ERROR 前的独立 chunk 保留、覆盖 ERROR 的 chunk 降级", async () => {
@@ -869,13 +893,14 @@ describe("公理审计修复：健全性缺口（A6 形式化后的通道闭合�
 		expect(b.get("b.ts::up")!.purity).toBe(Purity.PURE);
 	});
 
-	it("Promise executor 回调边（F4）：new Promise(executor) 命名实参 io 传播 → IMPURE", async () => {
+	it("new Promise(executor) 命名回调保留自身 fs 效应，构造调用不假纯", async () => {
 		const root = project("promexec", {
 			"a.ts":
 				"import { writeFileSync } from 'fs';\nfunction executor(res: any) { writeFileSync('x', 'y'); res(); }\nexport function run() { return new Promise(executor); }\n",
 		});
 		const b = by(await scanProject(root));
-		expect(b.get("a.ts::run")!.purity).toBe(Purity.IMPURE); // executor 的 io 经回调边
+		expect(b.get('a.ts::executor')!.purity).toBe(Purity.IMPURE);
+		unresolved(b.get('a.ts::run')!);
 	});
 
 	it("nesting 差一修复（继续做）：箭头函数与 function 声明同语义 nest 相等", async () => {
@@ -908,10 +933,10 @@ describe("公理审计修复：健全性缺口（A6 形式化后的通道闭合�
 			"b.py":
 				"class Svc:\n    def m(self, xs):\n        f = lambda x: self.log(x)\n        return sorted(xs, key=f)\n    def log(self, x):\n        print(x)\n",
 		});
-		const b = by(await scanProject(root));
+		const b = by(await scanIndexed(root, [["b.py","log","b.py","log",0,1]]));
 		expect(b.get("a.py::<module>")!.purity).toBe(Purity.IMPURE); // map 执行时调用 lambda → io 在模块加载路径
 		expect(b.get("b.py::Svc.f")!.purity).toBe(Purity.IMPURE); // 方法内赋值 lambda 归属类成员
-		expect(b.get("b.py::Svc.m")!.purity).toBe(Purity.IMPURE);
+		unresolved(b.get('b.py::Svc.m')!); // sorted 的 key=f 不是静态调用点
 	});
 
 	it("time 无参时钟成员（迭代6 B1）：strftime/localtime/ctime 无参读当前时钟 → UNKNOWN 非 PURE", async () => {
@@ -937,7 +962,11 @@ describe("公理审计修复：健全性缺口（A6 形式化后的通道闭合�
 			"top.ts":
 				"import { mid } from './mid';\nexport function top() { return mid(); }\nexport function unrelated() { return 2; }\n",
 		});
-		const impact = await analyzeChange(root, ["lib.ts"], { useCache: false });
+		const plain=await analyzeChange(root,['lib.ts'],{useCache:false});
+		expect(plain.affected).toEqual([]);
+		const impact=await indexedChange(root,['lib.ts'],[
+			['lib.ts','base','lib.ts','base'],['mid.ts','helper','lib.ts','helper'],['top.ts','mid','mid.ts','mid'],
+		]);
 		expect(impact.summary.changedFiles).toBe(1);
 		expect(impact.summary.changedChunks).toBe(3); // base + helper + <module> 伪 chunk
 		// 传递影响：mid.ts::mid (depth1 via helper) → top.ts::top (depth2 via mid)
@@ -961,7 +990,7 @@ describe("公理审计修复：健全性缺口（A6 形式化后的通道闭合�
 			"a.py":
 				"import sqlite3\ndef db(): return sqlite3.connect('x')\ndef mid(): return db()\ndef top(): return mid()\n",
 		});
-		const b = by(await scanProject(root));
+		const b = by(await scanIndexed(root, [["a.py","db","a.py","db"],["a.py","mid","a.py","mid"]]));
 		const top = b.get("a.py::top")!;
 		expect(top.purity).toBe(Purity.IMPURE);
 		expect(top.chain).toBe(2);
@@ -977,13 +1006,13 @@ describe("公理审计修复：健全性缺口（A6 形式化后的通道闭合�
 			"a.ts":
 				"import { writeFileSync } from 'fs';\nexport function io() { writeFileSync('x', 'y'); }\nexport function caller() { return io(); }\n",
 		});
-		const before = await scanProject(root, { useCache: false });
+		const before = await scanIndexed(root, [["a.ts","io","a.ts","io"]], { useCache: false });
 		// 改动：io 增加 console.log（内容变 → 内容寻址 key 变 → 编辑视为 deleted+added）；新增函数 fresh
 		writeFileSync(
 			join(root, "a.ts"),
 			"import { writeFileSync } from 'fs';\nexport function io() { writeFileSync('x', 'y'); console.log('z'); }\nexport function caller() { return io(); }\nexport function fresh() { return 1; }\n",
 		);
-		const after = await scanProject(root, { useCache: false });
+		const after = await scanIndexed(root, [["a.ts","io","a.ts","io"]], { useCache: false });
 		const deltas = compareReports(before.verdicts, after.verdicts);
 		const fresh = deltas.find((d) => d.name === "fresh");
 		expect(fresh).toBeDefined();
@@ -1014,7 +1043,10 @@ describe("公理审计修复：健全性缺口（A6 形式化后的通道闭合�
 		expect(b.get("a.py::Counter.read")!.purity).toBe(Purity.PURE); // 只读不写
 		expect(b.get("a.py::pure_fn")!.purity).toBe(Purity.PURE);
 		expect(b.get("b.ts::Store.set")!.purity).toBe(Purity.IMPURE); // this.v = x
-		expect(b.get("b.ts::Store.get")!.purity).toBe(Purity.PURE);
+		const read=b.get('b.ts::Store.get')!;
+		unresolved(read);
+		expect(read.chunk.stateWrites).toEqual([]);
+		expect(read.effects.has('state')).toBe(false);
 	});
 
 	it("外部对象属性写（盲区3 数据流）：user.status='banned' / cfg.timeout= → state；局部新建对象不算", async () => {
@@ -1039,7 +1071,7 @@ describe("公理审计修复：健全性缺口（A6 形式化后的通道闭合�
 			"b.ts":
 				"export function parse(s: string): number { throw new RangeError('x'); }\nexport function caller() { return parse('a'); }\n",
 		});
-		const r = await scanProject(root);
+		const r = await scanIndexed(root, [["a.py","parse","a.py","parse"],["b.ts","parse","b.ts","parse"]]);
 		const by2 = new Map(
 			r.verdicts.map((v) => [`${v.chunk.file}::${v.chunk.name}`, v]),
 		);
@@ -1057,7 +1089,7 @@ describe("公理审计修复：健全性缺口（A6 形式化后的通道闭合�
 			"b.ts":
 				"export function boom(): never { throw new RangeError('x'); }\nexport function handled() { try { return boom(); } catch { return 0; } }\n",
 		});
-		const r = await scanProject(root);
+		const r = await scanIndexed(root, [["a.py","parse","a.py","parse",1],["a.py","parse","a.py","parse",2],["b.ts","boom","b.ts","boom"]]);
 		const by2 = new Map(
 			r.verdicts.map((v) => [`${v.chunk.file}::${v.chunk.name}`, v]),
 		);
@@ -1087,7 +1119,7 @@ describe("公理审计修复：健全性缺口（A6 形式化后的通道闭合�
 			"a.py":
 				"def multi(n):\n    if n < 0: raise ValueError('neg')\n    raise TypeError('bad')\ndef rethrow(n):\n    try:\n        return multi(n)\n    except ValueError:\n        raise\ndef handled(n):\n    try:\n        return multi(n)\n    except ValueError:\n        return None\n",
 		});
-		const r = await scanProject(root);
+		const r = await scanIndexed(root, [["a.py","multi","a.py","multi",1],["a.py","multi","a.py","multi",2]]);
 		const b = by(r);
 		expect(b.get("b.ts::C.bumpPlus")!.purity).toBe(Purity.IMPURE); // TS += 状态写（修复前 PURE）
 		expect(b.get("b.ts::C.inc")!.purity).toBe(Purity.IMPURE); // ++
@@ -1114,8 +1146,9 @@ describe("公理审计修复：健全性缺口（A6 形式化后的通道闭合�
 		expect(by2.get("a.py::send_email")!.stateDeps).toContain("user.status"); // 读到被 validate_user 写的位置
 		expect(by2.get("a.py::validate_user")!.stateDeps).toEqual([]); // 写者无依赖
 		expect(by2.get("b.ts::Store.get")!.stateDeps).toContain("self.v"); // set 写、get 读
-		// 隔离：stateDeps 非空时 purity 不变（get 读 → PURE；send_email 的 UNKNOWN 来自 send() 未解析，非 stateDeps）
-		expect(by2.get("b.ts::Store.get")!.purity).toBe(Purity.PURE);
+		// 状态读本身不是写效应；无证据排除 getter 时仍需保留未知。
+		unresolved(by2.get('b.ts::Store.get')!);
+		expect(by2.get('b.ts::Store.get')!.effects.has('state')).toBe(false);
 		expect(by2.get("a.py::validate_user")!.purity).toBe(Purity.IMPURE); // state 效应照常
 	});
 
@@ -1127,7 +1160,9 @@ describe("公理审计修复：健全性缺口（A6 形式化后的通道闭合�
 				"import { a } from './a';\nexport function use() { return a(); }\n",
 		});
 		// 环 a⇄b + 自环 s：BFS 终止、无重复；use 受影响 depth1 via a
-		const ring = await analyzeChange(root, ["a.ts"], { useCache: false });
+		const ring=await indexedChange(root,['a.ts'],[
+			['a.ts','b','a.ts','b',0,1],['a.ts','a','a.ts','a'],['a.ts','s','a.ts','s'],['use.ts','a','a.ts','a'],
+		]);
 		expect(ring.affected.some((x) => x.name === "use")).toBe(true);
 		expect(ring.affected.filter((x) => x.name === "use").length).toBe(1); // 去重
 		// 空 changedFiles → 干净空结果
@@ -1155,7 +1190,7 @@ describe("定义性事实族（用户覆写会议否决后实施）", () => {
 				"class DB:\n    def execute(self):\n        print('io')\nconn = DB()\n",
 			"use.py": "from db import conn\ndef f():\n    conn.execute()\n",
 		});
-		const b = by(await scanProject(root));
+		const b = by(await scanIndexed(root, [["use.py","execute","db.py","execute"]]));
 		expect(b.get("use.py::f")!.purity).toBe(Purity.IMPURE);
 	});
 
@@ -1197,7 +1232,7 @@ describe("定义性事实族（用户覆写会议否决后实施）", () => {
 			"use.js":
 				"const { go } = require('./lib');\nfunction run() { go(); }\nmodule.exports = { run };\n",
 		});
-		const b = by(await scanProject(root));
+		const b = by(await scanIndexed(root, [["use.js","go","lib.js","go"]]));
 		expect(b.get("use.js::run")!.purity).toBe(Purity.IMPURE);
 	});
 
@@ -1230,7 +1265,7 @@ describe("定义性事实族（用户覆写会议否决后实施）", () => {
 		expect([...v.effects]).toContain("io");
 	});
 
-	it("迭代40 M6：TS/JS 属性读取建模（字段纯 / getter 传染 / 参数类型 / 动态 ?）", async () => {
+	it("TS/JS 属性读取：无索引不假设字段纯或按名称绑定 getter", async () => {
 		const root = project("m6-ts-prop", {
 			"c.ts": [
 				"class Config {",
@@ -1246,12 +1281,11 @@ describe("定义性事实族（用户覆写会议否决后实施）", () => {
 			].join("\n"),
 		});
 		const b = by(await scanProject(root));
-		// M6 修复前：TS 属性读取不建边 → getter io 不传染（M_out M6 假纯通道）；
-		// 修复后：member_expression 建 prop 边 + memberNames 字段清单判纯
-		expect(b.get("c.ts::Config.read")!.purity).toBe(Purity.IMPURE); // this.count 纯 + this.size getter io
-		expect(b.get("c.ts::Config.getter")!.purity).toBe(Purity.IMPURE); // this.size 直接传染
-		expect(b.get("c.ts::Config.readField")!.purity).toBe(Purity.PURE); // this.name 字段（memberNames）纯
-		expect(b.get("c.ts::typed")!.purity).toBe(Purity.IMPURE); // 参数类型 Config → count 纯 + size 传染
+		expect(b.get('c.ts::Config.size')!.chunk.direct.has('io')).toBe(true);
+		for(const name of ['Config.read','Config.getter','Config.readField','typed']){
+			const v=b.get('c.ts::'+name)!; unresolved(v);
+			expect(v.chunk.stateWrites).toEqual([]);
+		}
 		expect(b.get("c.ts::dynamic")!.purity).toBe(Purity.UNKNOWN); // any → 动态 ? 诚实（不判纯）
 	});
 });
@@ -1285,9 +1319,9 @@ describe("维度26: 阴影守卫对称化（迭代41，数学家探针实证的�
 		expect(v.purity).toBe(Purity.UNKNOWN); // 修复前：pureGlobals["Math"] → PURE
 	});
 
-	it("对照：未遮蔽的纯内建/全局保持原判定（不误伤）", async () => {
+	it("对照：Python max 不凭名称判纯，未遮蔽 Math.floor 保持纯度", async () => {
 		const root = project("shadow-ctrl", {
-			"f.py": ["def f(xs):", "    return max(xs)  # 未遮蔽 max → 纯", ""].join(
+			"f.py": ["def f(xs):", "    return max(xs)  # 未遮蔽 max", ""].join(
 				"\n",
 			),
 			"f.ts": [
@@ -1296,7 +1330,7 @@ describe("维度26: 阴影守卫对称化（迭代41，数学家探针实证的�
 			].join("\n"),
 		});
 		const b = by(await scanProject(root));
-		expect(b.get("f.py::f")!.purity).toBe(Purity.PURE);
+		unresolved(b.get('f.py::f')!);
 		expect(b.get("f.ts::f")!.purity).toBe(Purity.PURE);
 	});
 
@@ -1315,7 +1349,7 @@ describe("维度26: 阴影守卫对称化（迭代41，数学家探针实证的�
 		expect(b.get("f.ts::g")!.purity).toBe(Purity.UNKNOWN);
 	});
 
-	it("迭代43 r2 L1：TS 静态访问路径类型加载（static 字段初始化器 io 传染——H1 路径语言无关）", async () => {
+	it("迭代43 r2 L1：TS 静态访问路径类型加载（static 字段初始化器 io 留在类体，不推断加载路径）", async () => {
 		const root = project("static-ts43", {
 			"t.ts": [
 				'import { readFileSync } from "node:fs";',
@@ -1328,11 +1362,11 @@ describe("维度26: 阴影守卫对称化（迭代41，数学家探针实证的�
 			].join("\n"),
 		});
 		const b = by(await scanProject(root, { useCache: false }));
-		// TS 无 staticModifiers → class chunk 并集（static 字段初始化器在 class chunk）→ 类型加载传染
-		expect(b.get("t.ts::use")!.purity).toBe(Purity.IMPURE);
+		expect(b.get('t.ts::T')!.purity).toBe(Purity.IMPURE);
+		unresolved(b.get('t.ts::use')!);
 	});
 
-	it("迭代43 r2 L1：Python 静态访问路径类型加载（类体赋值 io 传染——H1 路径语言无关）", async () => {
+	it("迭代43 r2 L1：Python 静态访问路径类型加载（类体赋值 io 留在类体，不推断加载路径）", async () => {
 		const root = project("static-py43", {
 			"p.py": [
 				"class P:",
@@ -1347,7 +1381,7 @@ describe("维度26: 阴影守卫对称化（迭代41，数学家探针实证的�
 			].join("\n"),
 		});
 		const b = by(await scanProject(root, { useCache: false }));
-		// Python 类体在 import 时执行（类型加载）→ class chunk 并集 → P.get() 传染
-		expect(b.get("p.py::use")!.purity).toBe(Purity.IMPURE);
+		expect(b.get('p.py::P')!.purity).toBe(Purity.IMPURE);
+		unresolved(b.get('p.py::use')!);
 	});
 });

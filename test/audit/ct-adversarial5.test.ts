@@ -1,3 +1,4 @@
+import { scanIndexed } from "../scip-fixture";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -50,9 +51,7 @@ function project(name: string, files: Record<string, string>): string {
 	return root;
 }
 
-function byName(r: {
-	verdicts: { chunk: { name: string }; purity: number }[];
-}): Map<string, (typeof r.verdicts)[number]> {
+function byName(r: Awaited<ReturnType<typeof scanProject>>) {
 	return new Map(r.verdicts.map((v) => [v.chunk.name, v]));
 }
 
@@ -114,7 +113,7 @@ describe("law:minimality（extractor 规则吞噬——赋值 RHS 属性读）",
 		expect(by.get("g")!.purity).toBe(Purity.UNKNOWN); // 控制组：return o.secret
 	});
 
-	it("C# 赋值 RHS 项目 getter 读建边（r = this.Status → getter io 传播——S1 假纯洞）", async () => {
+	it("C# 赋值 RHS 和返回值的 getter 读取均不能假纯，属性引用不是调用证据", async () => {
 		const root = project("cs-rhs", {
 			"T.cs": [
 				"public class T {",
@@ -125,12 +124,17 @@ describe("law:minimality（extractor 规则吞噬——赋值 RHS 属性读）",
 				"",
 			].join("\n"),
 		});
-		const r = await scanProject(root, { useCache: false });
+		// 即使有属性引用证据也不能把属性读取猜成普通调用。
+		const r = await scanIndexed(root, [["T.cs","Status","T.cs","Status",1],["T.cs","Status","T.cs","Status",2]]);
 		const by = byName(r);
-		// 修复前：T.f PURE（赋值 RHS 被吞）而 T.g IMPURE——同一 getter 读两种判定，且 f 是假纯。
-		expect(by.get("T.f")!.purity, "getter 读必须传播 io").toBe(Purity.IMPURE);
-		expect([...by.get("T.f")!.effects]).toContain("io");
-		expect(by.get("T.g")!.purity).toBe(Purity.IMPURE); // 控制组
+		expect(by.get("T.Status")!.effects.has("io")).toBe(true);
+		for (const name of ["T.f", "T.g"]) {
+			const v = by.get(name)!;
+			expect(v.purity).toBe(Purity.UNKNOWN);
+			expect(v.chunk.unknownCalls.map(c=>c.attr)).toContain("Status");
+			expect([...v.chunk.calls]).toEqual([UNKNOWN_TARGET]);
+			expect(v.effects.has("io")).toBe(false);
+		}
 	});
 });
 
@@ -145,7 +149,7 @@ describe("law:minimality（死机制 / 死条目）", () => {
 				"",
 			].join("\n"),
 		});
-		const r = await scanProject(root, { useCache: false });
+		const r = await scanIndexed(root, [["U.cs","G","U.cs","G",0,1]]);
 		const by = byName(r);
 		const safe = by.get("U.Safe")!;
 		const g = by.get("U.G")!;
@@ -208,7 +212,7 @@ describe("law:minimality（死机制 / 死条目）", () => {
 		}
 	});
 
-	it("JS 类字段读判纯与 TS 同族（field_definition ∈ memberNameNodes——static x 读 C.x 判纯）", async () => {
+	it("JS/TS 静态字段读保持同一保守口径，不猜 getter 调用", async () => {
 		const root = project("js-fields", {
 			"c.js": [
 				"export class C { static x = 1; }",
@@ -223,13 +227,14 @@ describe("law:minimality（死机制 / 死条目）", () => {
 		});
 		const r = await scanProject(root, { useCache: false });
 		const by = byName(r);
-		// 修复前：JS field_definition 未提取 → memberNameExists 恒 false → jsh UNKNOWN；
-		// TS public_field_definition 已提取 → tsh PURE——同一语言族字段读判定分叉。
-		expect(by.get("jsh")!.purity, "JS 类字段读（无 getter 声明）判纯").toBe(
-			Purity.PURE,
-		);
-		expect(by.get("tsh")!.purity).toBe(Purity.PURE);
-		// 语义锚点：JS 实例字段 + this 读同样纯（selfPropReadIsPure 通道在）
+		for (const name of ["jsh", "tsh"]) {
+			const v = by.get(name)!;
+			expect(v.purity).toBe(Purity.UNKNOWN);
+			expect(v.chunk.unknownCalls.map(c=>c.attr)).toContain("x");
+			expect([...v.chunk.calls]).toEqual([UNKNOWN_TARGET]);
+			expect(v.effects.size).toBe(0);
+		}
+		// 实例字段也不可仅凭 this 接收者假定无 getter。
 		const root2 = project("js-fields2", {
 			"e.js": [
 				"export class E { y = 1; read() { return this.y; } }",
@@ -237,7 +242,10 @@ describe("law:minimality（死机制 / 死条目）", () => {
 			].join("\n"),
 		});
 		const r2 = await scanProject(root2, { useCache: false });
-		expect(byName(r2).get("E.read")!.purity).toBe(Purity.PURE);
+		const read = byName(r2).get("E.read")!;
+		expect(read.purity).toBe(Purity.UNKNOWN);
+		expect(read.chunk.unknownCalls).toContainEqual(expect.objectContaining({attr:"y",root:"self"}));
+		expect([...read.chunk.calls]).toEqual([UNKNOWN_TARGET]);
 	});
 });
 
@@ -490,7 +498,11 @@ describe("law:poset-monotonicity（不变量机检 + 公理5 报告排序）", (
 				"",
 			].join("\n"),
 		});
-		const r = await scanProject(root, { useCache: false });
+		const r = await scanIndexed(root, [
+			["t.js","b","t.js","b",0,1], ["t.js","a","t.js","a"],
+			["t.js","c","t.js","c",0,1], ["t.js","c","t.js","c",2,1], ["t.js","d","t.js","d"],
+		]);
+		expect(r.stats.cycles).toBe(1);
 		expect(r.stats.invariantViolations).toBe(0);
 		// 公理5：purity 降序 → chain 降序（∞ 在前）→ nesting 降序 → key 升序
 		const cmp = (x: number, y: number): number =>

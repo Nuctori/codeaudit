@@ -1,5 +1,59 @@
 import type { Chunk, Verdict } from "./types";
 
+import type { StateScope } from './stateScope';
+
+/**
+ * Stronger UI evidence than the legacy name-only candidate graph. A class
+ * field denotes a shared *slot definition*, not necessarily the same instance.
+ * Never infer identity from parameters, captures, unknown roots, wildcards or
+ * old snapshots with no scope facts. Does not modify purity, effects or deps.
+ */
+export function confirmedStateCouplingOf(verdicts:readonly Verdict[]): StateCouplingEntry[] {
+ function owner(c:Chunk, scope:StateScope|undefined):string|undefined {
+  if(!scope || c.parseError)return undefined;
+  if(scope.kind==='module')return JSON.stringify(['module',c.file]);
+  if(scope.kind==='instance' && scope.owner)return JSON.stringify(['instance',c.file,scope.owner]);
+  if(scope.kind==='external' && scope.owner)return JSON.stringify(['external',scope.owner]);
+  return undefined;
+ }
+ const readers=new Map<string,Set<string>>();
+ for(const {chunk:c,stateDeps} of verdicts){
+  if(!stateDeps.length || !c.stateScopes)continue;
+  const deps=new Set(stateDeps);
+  for(const read of c.stateReads){
+   if(read.includes('⊤'))continue;
+   const id=owner(c,c.stateScopes[read]);
+   if(!id)continue;
+   let prefix=read;
+   while(prefix){
+    if(deps.has(prefix)){
+     const key=JSON.stringify([id,prefix]);
+     let keys=readers.get(key);
+     if(!keys)readers.set(key,keys=new Set());
+     keys.add(c.key);
+    }
+    const cut=prefix.lastIndexOf('.');
+    if(cut<0)break;
+    prefix=prefix.slice(0,cut);
+   }
+  }
+ }
+ const out:StateCouplingEntry[]=[];
+ for(const {chunk:c} of verdicts){
+  if(!c.stateScopes || !c.stateWrites.length)continue;
+  const writes=new Set<string>(),keys=new Set<string>();
+  for(const write of c.stateWrites){
+   const id=owner(c,c.stateScopes[write]);
+   if(!id || write.includes('⊤'))continue;
+   const matching=readers.get(JSON.stringify([id,write]));
+   if(!matching)continue;
+   for(const key of matching)if(key!==c.key){keys.add(key);writes.add(write)}
+  }
+  if(keys.size)out.push({key:c.key,name:c.name,file:c.file,line:c.line,writes:[...writes].sort(),readers:keys.size,readerKeys:[...keys].sort()});
+ }
+ return out.sort((a,b)=>b.readers-a.readers || (a.key<b.key?-1:a.key>b.key?1:0));
+}
+
 /**
  * 读方传播（迭代8 视角2）：全项目名基匹配——哪个 chunk 读的状态位置被哪个 chunk 写。
  * 纯元数据（verdict.stateDeps），不进 purity/effects/chain（公理3：读不是副作用）。

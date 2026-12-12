@@ -25,6 +25,7 @@ export interface DupGroup {
 
 /** 测试盲区视图。 */
 export interface TestCoverageView {
+	readonly status: 'no-tests'|'no-production'|'partial'|'observed';
 	/** 生产 chunk 总数（排除 Tests/ 目录）。 */
 	readonly production: number;
 	/** 被 Tests/ 目录直接或间接引用的生产 chunk 数。 */
@@ -48,7 +49,7 @@ export interface DeadChunk {
 	readonly name: string;
 	readonly file: string;
 	readonly line: number;
-	/** high = 非 public 且零调用者（静态图内确定无引用）；suspected = public 零调用者（反射/外部可能引用）。 */
+	/** 保留 high 兼容旧快照；仅凭零入边始终为 suspected。 */
 	readonly confidence: "high" | "suspected";
 }
 
@@ -56,7 +57,8 @@ export interface DeadChunk {
 export function isTestFile(file: string): boolean {
 	// 目录名本身（Assets/Tests）与目录内文件（Tests/PlayMode/X.cs）都命中
 	return (
-		/(^|\/)(Tests|tests|test)(\/|$)/.test(file) || /\.Tests[\\/]/.test(file)
+		/(^|\/)(?:tests?|__tests__|[^/]+\.tests)(?:\/|$)/i.test(file.replace(/\\/g,'/')) ||
+		/(?:\.(?:test|spec)\.[cm]?[jt]sx?|_test\.(?:go|py)|(?:^|[\\/])test_[^\\/]+\.py)$/i.test(file)
 	);
 }
 
@@ -202,7 +204,9 @@ export function testCoverage(verdicts: readonly Verdict[]): TestCoverageView {
 			callers.set(t, (callers.get(t) ?? 0) + 1);
 		}
 	}
-	const uncovered = [...prod.values()]
+	const status = !testKeys.size ? 'no-tests' : !prod.size ? 'no-production' :
+		verdicts.some(v=>v.chunk.parseError || v.chunk.unknownSites>0) ? 'partial' : 'observed';
+	const uncovered = (testKeys.size ? [...prod.values()] : [])
 		.filter((v) => !covered.has(v.chunk.key))
 		.map((v) => ({
 			key: v.chunk.key,
@@ -215,7 +219,7 @@ export function testCoverage(verdicts: readonly Verdict[]): TestCoverageView {
 	const production = prod.size;
 	const cov = covered.size;
 	return {
-		production,
+		status, production,
 		covered: cov,
 		// reviewer Low-5：纯测试仓库（production=0）报 100% 覆盖误导——空集返回 0
 		coverage: production > 0 ? cov / production : 0,
@@ -236,7 +240,7 @@ export function deadChunks(verdicts: readonly Verdict[]): DeadChunk[] {
 	const out: DeadChunk[] = [];
 	for (const v of verdicts) {
 		const c = v.chunk;
-		if (callers.has(c.key)) continue;
+		if (callers.has(c.key) || c.parseError || c.kind==='class') continue;
 		if (isTestFile(c.file)) continue;
 		const shortName = c.name.includes(".")
 			? c.name.slice(c.name.lastIndexOf(".") + 1)
@@ -248,16 +252,8 @@ export function deadChunks(verdicts: readonly Verdict[]): DeadChunk[] {
 		// 构造器以「疑」级进入 --dead 视图（new 动态创建属正常零调用者），方向安全不排除。
 		if (shortName === "<static-init>" || shortName === "<module>") continue;
 		if (UNITY_ATTR_HINTS.some((h) => c.name.includes(h))) continue;
-		// public 判定：无可见性字段，用方法名首字母大写 + 非 Unity 约定成员粗略分——
-		// 注意（审计低危项）：PascalCase 惯例下 C# 公开方法全落 suspected——方向安全
-		// （宁可疑不误删；高置信 = 小写/私有风格零调用者，可直接删）。
-		// Python 无可见性概念（reviewer Medium-1）：模块级零调用者函数可能是框架/
-		// console_scripts 入口——一律 suspected，避免注释意图与实现相反（曾实测
-		// pyshop handle_request 被标 [高]）。C# 私有风格（小写）保留 high。
-		const isPy = /\.py$/i.test(c.file);
-		const isUpper = /^[A-Z]/.test(shortName);
-		const confidence =
-			isPy || isUpper ? ("suspected" as const) : ("high" as const);
+		// 无已解析入边不等于不可达。公开 API、反射、回调和未链接引用均可能存在。
+		const confidence = 'suspected' as const;
 		out.push({
 			key: c.key,
 			name: c.name,

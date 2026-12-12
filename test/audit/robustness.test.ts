@@ -1,3 +1,4 @@
+import {fixtureIndex} from '../scip-fixture';
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import {
 	mkdtempSync,
@@ -186,10 +187,12 @@ describe("维度28: CLI 对抗", () => {
 			"a.py": "def f():\n    return 1\n",
 		});
 		// changed 相对 cwd 解析——传入绝对路径（cli 内部转相对 root）
+		const scip=join(root,'index.scip');
+		writeFileSync(scip,fixtureIndex(root,[["a.py","f","a.py","f"]]));
 		const r = run([
 			"scan",
 			root,
-			"--no-cache",
+			'--scip',scip,"--no-cache",
 			"--changed",
 			join(root, "a.py"),
 			"--gate",
@@ -203,10 +206,12 @@ describe("维度28: CLI 对抗", () => {
 			"a.ts": "export function f() { console.log('x'); }\n",
 			"b.ts": "import { f } from './a';\nexport function g() { f(); }\n",
 		});
+		const scip=join(root,'index.scip');
+		writeFileSync(scip,fixtureIndex(root,[["b.ts","f","a.ts","f"]]));
 		const r = run([
 			"scan",
 			root,
-			"--no-cache",
+			'--scip',scip,"--no-cache",
 			"--changed",
 			join(root, "a.ts"),
 			"--gate",
@@ -245,7 +250,9 @@ describe("维度28: CLI 对抗", () => {
 			"a.py": "def a():\n    return b()\ndef b():\n    return a()\n",
 			"c.py": "from a import a\ndef c():\n    return a()\n",
 		});
-		const r = run(["scan", root, "--no-cache", "--topology"]);
+		const scip=join(root,'index.scip');
+		writeFileSync(scip,fixtureIndex(root,[["a.py","b","a.py","b",0,1],["a.py","a","a.py","a"],["c.py","a","a.py","a"]]));
+		const r = run(["scan", root, '--scip',scip,"--no-cache", "--topology"]);
 		expect(r.code).toBe(0);
 		expect(r.out).toContain("环");
 		// 桥/割点是结构解读行（a↔b 单环 + c→环 入口——图小但结构输出必现）
@@ -260,7 +267,9 @@ describe("维度28: CLI 对抗", () => {
 			"a.py": "from lib import hub\ndef a():\n    return hub()\n",
 			"b.py": "from lib import hub\ndef b():\n    return hub()\n",
 		});
-		const r = run(["scan", root, "--no-cache", "--top"]);
+		const scip=join(root,'index.scip');
+		writeFileSync(scip,fixtureIndex(root,[["a.py","hub","lib.py","hub"],["b.py","hub","lib.py","hub"]]));
+		const r = run(["scan", root, '--scip',scip,"--no-cache", "--top"]);
 		expect(r.code).toBe(0);
 		const hubIdx = r.out.indexOf("hub");
 		const leafIdx = r.out.indexOf("leaf");
@@ -280,7 +289,9 @@ describe("维度28: CLI 对抗", () => {
 			"a.py": "from hub import hub\ndef a():\n    return hub()\n",
 			"b.py": "from hub import hub\ndef b():\n    return hub()\n",
 		});
-		const r = run(["scan", root, "--no-cache", "--top"]);
+		const scip=join(root,'index.scip');
+		writeFileSync(scip,fixtureIndex(root,[["a.py","hub","hub.py","hub"],["b.py","hub","hub.py","hub"],["lib.py","ring","lib.py","ring"],["lib.py","ring2","lib.py","ring2",0,1]]));
+		const r = run(["scan", root, '--scip',scip,"--no-cache", "--top"]);
 		expect(r.code).toBe(0);
 		const ringIdx = r.out.indexOf("ring"); // ring2 也匹配（先于 ring，因 chain 更深）
 		const hubIdx = r.out.indexOf("hub");
@@ -503,10 +514,9 @@ describe("步骤1：指纹 / memo / 路径裁剪（三方评审落地）", () =>
 		// recheck 重载 + 拓扑视图
 		const r2 = run(["recheck", jsonPath, "--topology"]);
 		expect(r2.code).toBe(0);
-		const topo = r2.out.match(/拓扑：([0-9]+) nodes \/ ([0-9]+) edges/);
-		expect(topo).not.toBeNull();
-		expect(topo![1]).toBe("2"); // a.py: f + module
-		// STATS 与重扫一致
+		expect(r2.out).toContain('拓扑：不可用');
+  expect(r2.out).toContain('2 chunks');
+  // STATS 与重扫一致
 		expect(r2.out).toContain("STATS: pure 1"); // f 调 os.getcwd → IMPURE；module 纯
 		// 坏 JSON → 友好报错 exit 2
 		writeFileSync(jsonPath, "{ not json");

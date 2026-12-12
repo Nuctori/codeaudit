@@ -83,7 +83,8 @@ describe("维度31: JSON 输出 schema", () => {
 			impure: expect.any(Number),
 			unknown: expect.any(Number),
 			unknownRate: expect.any(Number),
-			cycles: expect.any(Number),
+			semantic: {mode:'syntax',bound:0},
+			cycles: null,
 		});
 
 		// verdict 契约

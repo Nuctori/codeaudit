@@ -1,3 +1,4 @@
+import { scanIndexed } from "../scip-fixture";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -45,9 +46,7 @@ function project(name: string, files: Record<string, string>): string {
 	return root;
 }
 
-function byName(r: {
-	verdicts: { chunk: { name: string }; purity: number }[];
-}): Map<string, (typeof r.verdicts)[number]> {
+function byName(r: Awaited<ReturnType<typeof scanProject>>) {
 	return new Map(r.verdicts.map((v) => [v.chunk.name, v]));
 }
 
@@ -378,7 +377,7 @@ describe("law:minimality（O-C5/O-C6 全表族 grammar 对拍——死条目/死
 // L-C1′ 四条件必要性：③ attr∈assigned / ④ attr∉类成员
 // ---------------------------------------------------------------------------
 describe("law:edge-case（L-C1′ 四条件缺一不可——③④ 必要性）", () => {
-	it("条件③（attr∈assigned）缺：C# 方法组读未赋值名（非存储槽，含效应）→ 建边不短路 → IMPURE", async () => {
+	it("条件③ 缺：方法组引用保留未知，不能把委托赋值当作执行 G", async () => {
 		const root = project("lc1-cond3", {
 			"C.cs": [
 				"class C {",
@@ -389,12 +388,16 @@ describe("law:edge-case（L-C1′ 四条件缺一不可——③④ 必要性）
 				"}",
 			].join("\n"),
 		});
-		const r = await scanProject(root, { useCache: false });
+		const r = await scanIndexed(root, [["C.cs","G","C.cs","G"]]);
 		const v = byName(r).get("C.F");
 		expect(v).toBeDefined();
-		// G ∉ assigned（局部函数声明非存储槽）∧ ∉ 类成员 → 不得短路 → 解析到 G（io）→ IMPURE
-		// （若短路在无 assigned 时误触发 → PURE 假纯，S1 违反）
-		expect(v!.purity).toBe(Purity.IMPURE);
+		// 声明中的直接 io 仍归 G；赋值 h=G 不证明调用 G，也不能短路成纯。
+		const target = r.verdicts.find(c => c.chunk.name.split(".").at(-1) === "G")!;
+		expect(target.effects.has("io")).toBe(true);
+		expect(v!.purity).toBe(Purity.UNKNOWN);
+		expect(v!.chunk.unknownCalls.map(c=>c.attr)).toContain("G");
+		expect([...v!.chunk.calls]).toEqual(["?"]);
+		expect(v!.effects.has("io")).toBe(false);
 	});
 
 	it("条件④（attr∉类成员）缺：C# 静态属性写后裸读 + io getter → IMPURE（短路=假纯）", async () => {
@@ -485,33 +488,18 @@ describe("law:poset-monotonicity（A7 判定格传播单调——链式 A→B→
 					"export function a() { return b(); }",
 				].join("\n"),
 			});
-		// 版本1：leaf 纯
-		const pure = byName(
-			await scanProject(mk("export function leaf() { return 1; }", "p"), {
-				useCache: false,
-			}),
-		);
-		// 版本2：leaf 调未解析 → UNKNOWN
-		const unk = byName(
-			await scanProject(
-				mk(
-					"declare function missingFn(): void; export function leaf() { missingFn(); return 1; }",
-					"u",
-				),
-				{ useCache: false },
-			),
-		);
-		// 版本3：leaf 直接 io → IMPURE
-		const imp = byName(
-			await scanProject(
-				mk("export function leaf() { console.log(1); return 1; }", "i"),
-				{ useCache: false },
-			),
-		);
+		// 三次扫描固定同一条显式索引链，只改变 leaf 的效应。
+		const indexed = async (leaf:string, tag:string) => byName(await scanIndexed(mk(leaf,tag), [
+			["a.ts","leaf","a.ts","leaf"], ["a.ts","c","a.ts","c"], ["a.ts","b","a.ts","b"],
+		]));
+		const pure = await indexed("export function leaf() { return 1; }", "p");
+		const unk = await indexed("declare function missingFn(): void; export function leaf() { missingFn(); return 1; }", "u");
+		const imp = await indexed("export function leaf() { console.log(1); return 1; }", "i");
 		for (const name of ["leaf", "c", "b", "a"]) {
 			const p = pure.get(name)!.purity;
 			const u = unk.get(name)!.purity;
 			const i = imp.get(name)!.purity;
+			expect([p,u,i],name).toEqual([Purity.PURE,Purity.UNKNOWN,Purity.IMPURE]);
 			expect(
 				u,
 				`${name} UNKNOWN 版本不得低于 PURE 版本`,

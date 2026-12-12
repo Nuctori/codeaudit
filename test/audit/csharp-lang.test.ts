@@ -2,7 +2,24 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { scanProject } from "../../src/index";
+import { scanProject, Purity } from '../../src/index';
+
+type Report = Awaited<ReturnType<typeof scanProject>>;
+function block(report: Report, name: string) {
+	const matches = report.verdicts.filter(v => v.chunk.name === name);
+	expect(matches, name).toHaveLength(1);
+	return matches[0]!;
+}
+
+// 无索引：属性、构造和回调不能用同名声明补边或借用效应。
+function unresolved(report: Report, name: string, ...attrs: string[]) {
+	const v = block(report, name);
+	expect(v.purity, name).toBe(Purity.UNKNOWN);
+	expect([...v.chunk.calls], name).toEqual(['?']);
+	expect(v.chunk.unknownSites, name).toBeGreaterThan(0);
+	if (attrs.length) expect(v.chunk.unknownCalls.map(c => c.attr), name).toEqual(expect.arrayContaining(attrs));
+	expect([...v.effects], name).toEqual([]);
+}
 
 /** 迭代19：C# 语言包（InitDeity Unity 真实项目驱动）。 */
 
@@ -150,7 +167,7 @@ describe("C# 语言包（迭代19）", () => {
 		expect(r.stats.chunks).toBeGreaterThan(0);
 	});
 
-	it("C# 跨文件类调用解析（迭代19 全局类名索引）", async () => {
+	it("跨文件 SaveData 独立判定，不按类名猜边", async () => {
 		const root = project("crossfile", {
 			"Helper.cs": [
 				"public class Helper {",
@@ -168,7 +185,8 @@ describe("C# 语言包（迭代19）", () => {
 		const save = by(r).get("Helper.cs::Helper.SaveData") as
 			| { purity: number }
 			| undefined;
-		expect(save!.purity).toBe(2);
+		expect(save!.purity).toBe(Purity.IMPURE);
+		unresolved(r, 'Main.Run', 'SaveData');
 	});
 
 	it("Unity 隐式 this 组件链：gameObject.SetActive / this.transform（迭代19）", async () => {
@@ -597,7 +615,7 @@ describe("C# 语言包（迭代19）", () => {
 		expect(n!.purity).toBe(2); // IMPURE——网络调用
 	});
 
-	it("迭代30 T3：frameworkPure 命中不吞 HOF 回调效应（Linq.Enumerable.ForEach(xs, Save) 非假纯）", async () => {
+	it("LINQ ForEach 保留 Save 的 IO，不猜回调边", async () => {
 		const root = project("system-hof", {
 			"H.cs": [
 				"public class H {",
@@ -607,15 +625,8 @@ describe("C# 语言包（迭代19）", () => {
 			].join("\n"),
 		});
 		const r = await scanProject(root, { useCache: false });
-		const run = by(r).get("H.cs::H.Run") as
-			| { purity: number; effects: Set<string>; chain: number }
-			| undefined;
-		expect(run).toBeDefined();
-		// 迭代30 复审：纯前缀命中不得丢回调边——Save 写 Console（io）经回调传染 Run。
-		// 修复前：frameworkPure 命中直接 return → Run 判 PURE=0（假纯，公理 3 方向最重）；
-		// 修复后：hofCallsArgs.ForEach → addArgEdges → Save 的 io 边 → IMPURE=2
-		expect(run!.effects.has("io")).toBe(true);
-		expect(run!.purity).toBe(2); // IMPURE——回调 io 传染
+		expect(block(r, 'H.Save').chunk.direct.has('io')).toBe(true);
+		unresolved(r, 'H.Run', 'Linq.Enumerable.ForEach');
 	});
 
 	it("迭代31 S3：静态 LINQ + 命名框架成员回调（Console.WriteLine）不假纯——UNKNOWN 非 PURE", async () => {
@@ -752,14 +763,13 @@ describe("C# 语言包（迭代19）", () => {
 		const sort = by(r).get("C.cs::C.SortIt") as { purity: number } | undefined;
 		expect(find).toBeDefined();
 		expect(sort).toBeDefined();
-		// Array.Find = hof 成员（委托形参）→ Pred 经 bySimple 解析成边 → IMPURE 或 PURE 依 Pred；
-		// Pred 纯 → Find 纯。核心断言：Find 不走"纯成员忽略回调"路径（其 tag=hof），
-		// Sort = pure 成员（无委托）→ PURE
-		expect(sort!.purity).toBe(0); // PURE——Sort 纯（无回调义务）
-		expect(find!.purity).not.toBe(2); // 回调 Pred 纯 → 非 IMPURE
+		expect(sort!.purity).toBe(Purity.PURE);
+		expect(find!.purity).not.toBe(Purity.IMPURE);
+		expect(block(r, 'C.Pred').purity).toBe(Purity.PURE);
+		unresolved(r, 'C.Find', 'Array.Find');
 	});
 
-	it("迭代32 T3：Enumerable 整类 hof 回调义务保留（Select + 本地回调 → PURE；+ 框架回调 → UNKNOWN）", async () => {
+	it("Select 不按名链接回调；显式框架成员 IO 保留", async () => {
 		const root = project("fp-enum-hof", {
 			"C.cs": [
 				"public class C {",
@@ -770,15 +780,10 @@ describe("C# 语言包（迭代19）", () => {
 			].join("\n"),
 		});
 		const r = await scanProject(root, { useCache: false });
-		const sel = by(r).get("C.cs::C.Sel") as { purity: number } | undefined;
-		const selFw = by(r).get("C.cs::C.SelFw") as { purity: number } | undefined;
-		expect(sel).toBeDefined();
-		expect(selFw).toBeDefined();
-		// Enumerable = hof 整类（迭代32：1 键取代 linqHof 29 算子）——Twice 解析成边且纯 → PURE；
-		// 迭代40 B5 后：Console.WriteLine 方法组实参经属性读取通道命中效应表 → 确定 io → IMPURE（非假纯）
-		expect(sel!.purity).toBe(0); // PURE——回调 Twice 纯
-		expect(selFw!.purity).not.toBe(0); // 不容忍 PURE——框架回调 io 未确证
-		expect(selFw!.purity).toBe(2); // IMPURE——确定 io（B5 属性读取通道）
+		expect(block(r, 'C.Twice').purity).toBe(Purity.PURE);
+		unresolved(r, 'C.Sel', 'Linq.Enumerable.Select');
+		expect(block(r, 'C.SelFw').chunk.direct.has('io')).toBe(true);
+		expect(block(r, 'C.SelFw').purity).toBe(Purity.IMPURE);
 	});
 
 	it("迭代32 T4：Text 子命名空间嵌套（复审 Blocking 修复——System.Text.Encoding.UTF8 纯计算 → PURE）", async () => {
@@ -869,7 +874,7 @@ describe("C# 语言包（迭代19）", () => {
 		expect(t2!.purity).toBe(0); // PURE——Does 纯断言
 	});
 
-	it("迭代33 C1：构造器建模四边界（纯构造/构造即 io/未列诚实/项目类构造边传导）", async () => {
+	it("纯构造、内建 IO、未知类型与无索引的项目构造器", async () => {
 		const root = project("ctor-model", {
 			"C.cs": [
 				"using System.Collections.Generic;",
@@ -900,13 +905,13 @@ describe("C# 语言包（迭代19）", () => {
 		expect(userM).toBeDefined();
 		// 迭代33 C1（InitDeity unknown 5102→4644 最大单项）：纯构造 → PURE；
 		// 构造即 io（impureGlobals FileStream:fs）→ IMPURE；未列类型 → UNKNOWN 诚实；
-		// 项目类构造边 → ctor chunk（构造体 fs 传导到 User.M——陷阱 2 防假纯验证）
+		// 项目构造器的直接效应不借给未绑定的调用方。
 		expect(pure!.purity).toBe(0); // new List → PURE
 		expect(io!.effects.has("fs")).toBe(true);
 		expect(io!.purity).toBe(2); // new FileStream → IMPURE fs
 		expect(unlisted!.purity).toBe(1); // new UnknownThing → UNKNOWN（未列诚实）
-		expect(userM!.effects.has("fs")).toBe(true);
-		expect(userM!.purity).toBe(2); // new Proj → 构造体 fs 传导
+		expect(block(r, 'Proj.Proj').chunk.direct.has('fs')).toBe(true);
+		unresolved(r, 'User.M');
 	});
 
 	it("迭代34：ctorTypeName 泛型末段递归 + 项目类撞 pureCtor 名单优先", async () => {
@@ -917,7 +922,7 @@ describe("C# 语言包（迭代19）", () => {
 				"    public void Gen() { var d = new System.Collections.Generic.Dictionary<string, int>(); }",
 				"    public void Pre() { var s = new string('x', 2); }",
 				"}",
-				// 项目类撞 pureCtor 名单名（List）且构造体有 io——必须走项目类构造边非 pureCtor
+		// 同名类不得误套内建构造器纯度。
 				'public class List { public List() { System.Console.WriteLine("ctor"); } }',
 				"public class User { public void M() { var l = new List(); } }",
 			].join("\n"),
@@ -933,14 +938,14 @@ describe("C# 语言包（迭代19）", () => {
 		expect(userM).toBeDefined();
 		// 迭代34 修复：qualified_name 末段递归（Dictionary<K,V> → Dictionary ∈ pureCtor → PURE——
 		// 此前末段 generic_name 被 filter 丢 → null → 假 UNKNOWN）；predefined_type（string）→ "string"
-		// ∈ pureCtor → PURE（此前 null）；项目类撞 pureCtor（List 带 io 构造）→ 项目类边优先 → io 传导
+		// 项目类 List 的构造函数直接写 Console。
 		expect(gen!.purity).toBe(0); // new System.Collections.Generic.Dictionary<string,int> → PURE
 		expect(pre!.purity).toBe(0); // new string('x',2) → PURE
-		expect(userM!.effects.has("io")).toBe(true);
-		expect(userM!.purity).toBe(2); // new List（项目类撞名单）→ 构造体 io 传导（迭代34 修复防假纯）
+		expect(block(r, 'List.List').chunk.direct.has('io')).toBe(true);
+		unresolved(r, 'User.M');
 	});
 
-	it("迭代35 A1 + 迭代38 B：参数显式类型绑定——纯信箱判纯、容器变异方法判 state（§b-7 统一）", async () => {
+	it("参数类型不足以绑定成员，容器变异仍记 state", async () => {
 		const root = project("a1-param", {
 			"C.cs": [
 				"using System.Collections.Generic;",
@@ -970,13 +975,13 @@ describe("C# 语言包（迭代19）", () => {
 		expect(read).toBeDefined();
 		expect(sum).toBeDefined();
 		expect(other).toBeDefined();
-		// 纯读信箱（TryGetValue/Count）与 string 表 Trim 仍 → PURE。
-		expect(read!.effects.has("io")).toBe(false);
-		expect(read!.effects.has("state")).toBe(true);
-		expect(read!.purity).toBe(2); // Dictionary 参数：TryGetValue 纯 + Add 变异 → state（IMPURE）
-		expect(sum!.effects.has("state")).toBe(true);
-		expect(sum!.purity).toBe(2); // List 参数：Add 变异 → state（IMPURE）；Count 纯读
-		expect(other!.purity).toBe(0); // string 参数 Trim → PURE（不可变，无变异）
+		expect(read!.effects.has('io')).toBe(false);
+		expect(read!.effects.has('state')).toBe(true);
+		expect(read!.purity).toBe(Purity.IMPURE);
+		expect(sum!.effects.has('state')).toBe(true);
+		expect(sum!.purity).toBe(Purity.IMPURE);
+		expect(block(r, 'C.Sum').chunk.unknownCalls.map(c => c.attr)).toContain('Count');
+		unresolved(r, 'C.Other', 'Trim');
 	});
 
 	it("迭代36 A1 修复：项目类撞表键作参数类型 → 不走表绑定（假纯红线闭合）", async () => {
@@ -995,13 +1000,15 @@ describe("C# 语言包（迭代19）", () => {
 			| { purity: number; effects: Set<string> }
 			| undefined;
 		expect(use).toBeDefined();
-		// 迭代36 独立审计 High：修复前 ptype="List" 撞 builtinTypeEffects List 键 → Add 判 PURE 假纯
-		// （项目 List.Add 写 Console）。修复后项目类守卫跳过表绑定 → 走全局类解析 → 项目 List.Add io 传导
-		expect(use!.effects.has("io")).toBe(true);
-		expect(use!.purity).toBe(2); // IMPURE——项目 List.Add io 传导（假纯闭合）
+		expect(block(r, 'List.Add').chunk.direct.has('io')).toBe(true);
+		expect(use!.effects.has('io')).toBe(false);
+		expect(use!.purity).toBe(Purity.IMPURE);
+		expect(block(r, 'C.Use').chunk.direct.has('state')).toBe(true);
+		expect([...block(r, 'C.Use').chunk.calls]).toEqual(['?']);
+		expect(block(r, 'C.Use').chunk.unknownCalls.map(c => c.attr)).toContain('Add');
 	});
 
-	it("迭代37 P1-3：C# 方法重载歧义 → 并集边（TP2 恢复：PrepareRequest 732 站断链）", async () => {
+	it("重载定义独立保留，不选定或合并候选", async () => {
 		const root = project("overload-union", {
 			"C.cs": [
 				"public class ApiClientHelper {",
@@ -1012,16 +1019,15 @@ describe("C# 语言包（迭代19）", () => {
 			].join("\n"),
 		});
 		const r = await scanProject(root, { useCache: false });
-		const call = by(r).get("C.cs::ApiClientHelper.Call") as
-			| { purity: number; effects: Set<string> }
-			| undefined;
-		expect(call).toBeDefined();
-		// 两重载并集边：{io} ∪ {} = {io} → IMPURE（原 ambiguous 记 UNKNOWN 断链——TP2 修复）
-		expect(call!.effects.has("io")).toBe(true);
-		expect(call!.purity).toBe(2); // IMPURE——重载并集保守且确定
+		const defs = r.verdicts.filter(v => v.chunk.name === 'ApiClientHelper.PrepareRequest');
+		expect(new Set(defs.map(v => v.chunk.key)).size).toBe(2);
+		expect(defs).toHaveLength(2);
+		expect(defs.find(v => v.chunk.line === 2)!.chunk.direct.has('io')).toBe(true);
+		expect(defs.find(v => v.chunk.line === 3)!.chunk.direct.has('io')).toBe(false);
+		unresolved(r, 'ApiClientHelper.Call', 'PrepareRequest');
 	});
 
-	it("迭代37 P1-2：局部单赋值构造绑定（var xs = new List<int>() → xs.Add 纯信箱 PURE）", async () => {
+	it("单赋值局部变量不能证明 Add 与 Count 纯", async () => {
 		const root = project("lb-list", {
 			"C.cs": [
 				"public class C {",
@@ -1030,13 +1036,10 @@ describe("C# 语言包（迭代19）", () => {
 			].join("\n"),
 		});
 		const r = await scanProject(root, { useCache: false });
-		const c = by(r).get("C.cs::C.Count") as { purity: number } | undefined;
-		expect(c).toBeDefined();
-		// var xs = new List<int>() → xs:"List" → xs.Add 查 builtinTypeEffects.List.Add = pure → PURE
-		expect(c!.purity).toBe(0); // PURE——集合纯信箱（修复前 xs.Add 落 ? → UNKNOWN）
+		unresolved(r, 'C.Count', 'Add', 'Count');
 	});
 
-	it("迭代37 P1-2：项目类构造绑定 → 构造体 io 传导（不假纯）", async () => {
+	it("跨文件局部构造：Connect 直接 IO 不按名称传播", async () => {
 		const root = project("lb-project", {
 			"Db.cs":
 				'public class MyDb { public void Connect() { System.Console.WriteLine("x"); } }',
@@ -1047,13 +1050,8 @@ describe("C# 语言包（迭代19）", () => {
 			].join("\n"),
 		});
 		const r = await scanProject(root, { useCache: false });
-		const run = by(r).get("C.cs::C.Run") as
-			| { purity: number; effects: Set<string> }
-			| undefined;
-		expect(run).toBeDefined();
-		// db:"MyDb" → 全局类解析 MyDb.Connect（写 Console io）→ IMPURE（修复前 db.Connect 落 ? → UNKNOWN）
-		expect(run!.effects.has("io")).toBe(true);
-		expect(run!.purity).toBe(2);
+		expect(block(r, 'MyDb.Connect').chunk.direct.has('io')).toBe(true);
+		unresolved(r, 'C.Run', 'Connect');
 	});
 
 	it("迭代37 P1-2：守卫——重绑/多赋值不绑（xs.Add 仍 ? 诚实）", async () => {
@@ -1071,7 +1069,7 @@ describe("C# 语言包（迭代19）", () => {
 		expect(run!.purity).toBe(1); // UNKNOWN——守卫守住（宁 UNKNOWN 不 PURE）
 	});
 
-	it("迭代40 B5：自定义 getter io 传染（参数类型/隐式 this/this/局部构造 → IMPURE 非假纯）", async () => {
+	it("getter 直接 IO 保留，四种访问方式不猜边", async () => {
 		const root = project("b5-prop", {
 			"C.cs": [
 				"using System;",
@@ -1091,35 +1089,17 @@ describe("C# 语言包（迭代19）", () => {
 		});
 		const r = await scanProject(root, { useCache: false });
 		expect(r.stats.parseErrors).toBe(0);
-		const readParam = by(r).get("C.cs::User.ReadParam") as
-			| { purity: number; effects: Set<string> }
-			| undefined;
-		const own = by(r).get("C.cs::User.Own") as { purity: number } | undefined;
-		const ownThis = by(r).get("C.cs::User.OwnThis") as
-			| { purity: number }
-			| undefined;
-		const local = by(r).get("C.cs::User.Local") as
-			| { purity: number }
-			| undefined;
-		const prop = by(r).get("C.cs::Config.Value") as
-			| { purity: number; effects: Set<string> }
-			| undefined;
-		expect(readParam).toBeDefined();
-		expect(own).toBeDefined();
-		expect(ownThis).toBeDefined();
-		expect(local).toBeDefined();
-		expect(prop).toBeDefined();
-		// B5 修复前：getter 体效应并入类 chunk，属性读取不建边 → 读取方假纯 PURE=0
-		// 修复后：property chunk 独立 + 属性读取建 prop 边 → 四通道全传染 io
-		expect(prop!.purity).toBe(2); // getter chunk 自身 io
-		expect(prop!.effects.has("io")).toBe(true);
-		expect(readParam!.purity).toBe(2); // 参数类型绑定 → getter chunk 边
-		expect(own!.purity).toBe(2); // 隐式 this 裸名读取
-		expect(ownThis!.purity).toBe(2); // this 读取
-		expect(local!.purity).toBe(2); // 局部构造绑定
+		expect(block(r, 'Config.Value').chunk.direct.has('io')).toBe(true);
+		expect(block(r, 'Config.Value').purity).toBe(Purity.IMPURE);
+		expect(block(r, 'Config.Value').effects.has('io')).toBe(true);
+		expect(block(r, 'User.Cached').chunk.direct.has('io')).toBe(true);
+		unresolved(r, 'User.ReadParam', 'Value');
+		unresolved(r, 'User.Own', 'Cached');
+		unresolved(r, 'User.OwnThis', 'Cached');
+		unresolved(r, 'User.Local', 'Value');
 	});
 
-	it("迭代40 B5：自动属性/字段读取判纯（无用户代码；参数/隐式 this/类名静态通道）", async () => {
+	it("自动属性声明纯，字段和属性读取未解析", async () => {
 		const root = project("b5-pure", {
 			"C.cs": [
 				"public class Config {",
@@ -1136,28 +1116,14 @@ describe("C# 语言包（迭代19）", () => {
 			].join("\n"),
 		});
 		const r = await scanProject(root, { useCache: false });
-		const auto = by(r).get("C.cs::User.ReadAuto") as
-			| { purity: number }
-			| undefined;
-		const field = by(r).get("C.cs::User.ReadField") as
-			| { purity: number }
-			| undefined;
-		const stat = by(r).get("C.cs::User.Stat") as { purity: number } | undefined;
-		const miss = by(r).get("C.cs::User.OwnMissing") as
-			| { purity: number }
-			| undefined;
-		expect(auto).toBeDefined();
-		expect(field).toBeDefined();
-		expect(stat).toBeDefined();
-		expect(miss).toBeDefined();
-		// C# 静态语义：字段/自动属性/不存在成员读取不执行用户代码 → 纯（S1 模型内成立）
-		expect(auto!.purity).toBe(0); // 自动属性空 chunk 零效应
-		expect(field!.purity).toBe(0); // 字段 miss+prop → 纯
-		expect(stat!.purity).toBe(0); // 类名静态字段 → 纯
-		expect(miss!.purity).toBe(0); // this 不存在成员 → 纯（编译错 = 无运行时行为）
+		expect(block(r, 'Config.Auto').purity).toBe(Purity.PURE);
+		unresolved(r, 'User.ReadAuto', 'Auto');
+		unresolved(r, 'User.ReadField', 'Field');
+		unresolved(r, 'User.Stat', 'StaticField');
+		unresolved(r, 'User.OwnMissing', 'Missing');
 	});
 
-	it("迭代40 M5：obj?.Prop 条件访问读取建边——getter io 传染（?. 假纯通道闭合）", async () => {
+	it("条件访问保留属性和方法证据，不猜 getter", async () => {
 		const root = project("b5-cond", {
 			"C.cs": [
 				"using System;",
@@ -1174,22 +1140,12 @@ describe("C# 语言包（迭代19）", () => {
 			].join("\n"),
 		});
 		const r = await scanProject(root, { useCache: false });
-		const read = by(r).get("C.cs::User.Read") as
-			| { purity: number; effects: Set<string> }
-			| undefined;
-		const auto = by(r).get("C.cs::User.ReadAuto") as
-			| { purity: number }
-			| undefined;
-		const call = by(r).get("C.cs::User.Call") as { purity: number } | undefined;
-		expect(read).toBeDefined();
-		expect(auto).toBeDefined();
-		expect(call).toBeDefined();
-		// M5 修复前：c?.Value 不建边 → getter io 不传染（M_out M5 假纯通道）；
-		// 修复后：conditional_access 走 prop 通道 → 参数类型解析 → getter 传染
-		expect(read!.purity).toBe(2); // c?.Value → getter io 传染
-		expect(read!.effects.has("io")).toBe(true);
-		expect(auto!.purity).toBe(0); // c?.Auto 自动属性空 chunk → 纯
-		expect(call!.purity).toBe(2); // c?.Get() 是调用（conditional 是 invocation 的 function）→ 方法 io 传染
+		expect(block(r, 'Config.Value').chunk.direct.has('io')).toBe(true);
+		expect(block(r, 'Config.Get').chunk.direct.has('io')).toBe(true);
+		expect(block(r, 'Config.Auto').purity).toBe(Purity.PURE);
+		unresolved(r, 'User.Read', 'Value');
+		unresolved(r, 'User.ReadAuto', 'Auto');
+		unresolved(r, 'User.Call', 'Get');
 	});
 
 	it("迭代42 候选3：enum 成员读取判纯（编译期常量，无用户代码）", async () => {
@@ -1210,7 +1166,7 @@ describe("C# 语言包（迭代19）", () => {
 		expect(v!.purity).toBe(0);
 	});
 
-	it("迭代42 候选7：静态成员访问触发类型加载——静态初始化器 io 传染（活假纯洞闭合）", async () => {
+	it("静态字段初始化器的 FS 不猜类加载边", async () => {
 		const root = project("staticload42", {
 			"P.cs": [
 				"using System.IO;",
@@ -1226,22 +1182,14 @@ describe("C# 语言包（迭代19）", () => {
 		});
 		const r = await scanProject(root, { useCache: false });
 		expect(r.stats.parseErrors).toBe(0);
-		const use = by(r).get("P.cs::User.Use") as
-			| { purity: number; effects: Set<string> }
-			| undefined;
-		const readx = by(r).get("P.cs::User.ReadX") as
-			| { purity: number }
-			| undefined;
-		expect(use).toBeDefined();
-		expect(readx).toBeDefined();
-		// 修复前：Use/ReadX 判 PURE=0（类型加载执行 File.ReadAllText 漏报——S1 违反）；
-		// 修复后：类型加载闭包并入 → fs 效应传播
-		expect(use!.purity).toBe(2);
-		expect(use!.effects.has("fs")).toBe(true);
-		expect(readx!.purity).toBe(2); // prop 读路径同闭合
+		expect(block(r, 'P.<static-init>').chunk.direct.has('fs')).toBe(true);
+		expect(block(r, 'P').chunk.direct.has('fs')).toBe(false);
+		unresolved(r, 'P.Get', 'X');
+		unresolved(r, 'User.Use', 'Get');
+		unresolved(r, 'User.ReadX', 'X');
 	});
 
-	it("迭代42 候选7 对照：无字段初始化器的纯静态类零变化 + 裸名初始化器诚实 UNKNOWN", async () => {
+	it("纯静态方法独立判纯；初始化裸名和静态调用不猜边", async () => {
 		const root = project("staticpure42", {
 			"M.cs": [
 				"public class M {",
@@ -1258,15 +1206,13 @@ describe("C# 语言包（迭代19）", () => {
 			].join("\n"),
 		});
 		const r = await scanProject(root, { useCache: false });
-		const use = by(r).get("M.cs::User.Use") as { purity: number } | undefined;
-		const use2 = by(r).get("M.cs::User.Use2") as { purity: number } | undefined;
-		expect(use).toBeDefined();
-		expect(use2).toBeDefined();
-		expect(use!.purity).toBe(0); // 闭包零原始调用 → 不加边 → 零变化
-		expect(use2!.purity).toBe(1); // 裸名 Compute(1) 未解析 → 类型加载闭包含 ? → UNKNOWN（诚实非 PURE）
+		expect(block(r, 'M.Twice').purity).toBe(Purity.PURE);
+		unresolved(r, 'P2.<static-init>', 'Compute');
+		unresolved(r, 'User.Use', 'Twice');
+		unresolved(r, 'User.Use2', 'Get');
 	});
 
-	it("迭代42 H1：静态构造器体 io 传染静态访问路径（reviewer 探针实证，活假纯 S1）", async () => {
+	it("显式静态构造器 FS 不污染同类纯方法", async () => {
 		const root = project("staticctor42", {
 			"Q.cs": [
 				"using System.IO;",
@@ -1281,14 +1227,9 @@ describe("C# 语言包（迭代19）", () => {
 		});
 		const r = await scanProject(root, { useCache: false });
 		expect(r.stats.parseErrors).toBe(0);
-		const use = by(r).get("Q.cs::User.Use") as
-			| { purity: number; effects: Set<string> }
-			| undefined;
-		expect(use).toBeDefined();
-		// 修复前：静态构造器体是独立 constructor chunk（不进 class chunk）→ Q.Get() 判 PURE=0；
-		// 修复后：类型加载闭包并集 ctor chunk → fs 效应传播
-		expect(use!.purity).toBe(2);
-		expect(use!.effects.has("fs")).toBe(true);
+		expect(block(r, 'Q.<static-init>').chunk.direct.has('fs')).toBe(true);
+		expect(block(r, 'Q.Get').purity).toBe(Purity.PURE);
+		unresolved(r, 'User.Use', 'Get');
 	});
 
 	it("迭代42 M1：成员 miss + 类型加载效应不结算——? 保留（防 UNKNOWN→PURE 假纯）", async () => {
@@ -1311,7 +1252,7 @@ describe("C# 语言包（迭代19）", () => {
 		expect(use!.purity).toBe(1);
 	});
 
-	it("迭代43 B：private 事件触发判别力——订阅集合完备，触发端确定判定（修复前 UNKNOWN）", async () => {
+	it("private 事件：Wire 写状态，不按可见性猜订阅边", async () => {
 		const root = project("evt-private43", {
 			"P.cs": [
 				"public class Priv {",
@@ -1324,14 +1265,10 @@ describe("C# 语言包（迭代19）", () => {
 		});
 		const r = await scanProject(root, { useCache: false });
 		expect(r.stats.parseErrors).toBe(0);
-		const fire = by(r).get("P.cs::Priv.Fire") as { purity: number } | undefined;
-		const wire = by(r).get("P.cs::Priv.Wire") as { purity: number } | undefined;
-		expect(fire).toBeDefined();
-		expect(wire).toBeDefined();
-		// private 事件：语言保证仅声明类可订阅 → 完备集合 {Handle} → Handle 纯 → Fire 确定 PURE
-		// （修复前：裸名 OnChange(1) 落 markUnknown → UNKNOWN=1；`+=` 双重语义保留：Wire 仍 state 写）
-		expect(fire!.purity).toBe(0);
-		expect(wire!.purity).toBe(2);
+		expect(block(r, 'Priv.Handle').purity).toBe(Purity.PURE);
+		expect(block(r, 'Priv.Wire').purity).toBe(Purity.IMPURE);
+		expect(block(r, 'Priv.Wire').chunk.direct.has('state')).toBe(true);
+		unresolved(r, 'Priv.Fire', 'OnChange');
 	});
 
 	it("迭代43 B：跨实例订阅不可归属 → 触发端 ? 传导（对称诚实）", async () => {
@@ -1354,7 +1291,7 @@ describe("C# 语言包（迭代19）", () => {
 		expect(fire!.purity).toBe(1);
 	});
 
-	it("迭代43 B：private 事件初始化器订阅（= HandleInit）入订阅集合 + 无意外 prop 边", async () => {
+	it("private 事件初始化只记录一次 HandleInit 引用，Invoke 不猜边", async () => {
 		const root = project("evt-init43", {
 			"I.cs": [
 				"public class Init {",
@@ -1365,11 +1302,9 @@ describe("C# 语言包（迭代19）", () => {
 			].join("\n"),
 		});
 		const r = await scanProject(root, { useCache: false });
-		const fire = by(r).get("I.cs::Init.Fire") as { purity: number } | undefined;
-		expect(fire).toBeDefined();
-		// 初始化器订阅（构造序早期注册）→ sub_static 含 HandleInit → 触发端展开 → 确定 PURE；
-		// 修正 1：event_field_declaration 在 propertyReadSkipParents → 无意外 prop 边双计
-		expect(fire!.purity).toBe(0);
+		expect(block(r, 'Init.HandleInit').purity).toBe(Purity.PURE);
+		expect(block(r, 'Init').chunk.unknownCalls.map(c => c.attr)).toEqual(['HandleInit']);
+		unresolved(r, 'Init.Fire', 'Invoke');
 	});
 
 	it("迭代43 B：非 private 事件触发端保持 ?（可见性守卫）——handler io 不翻确定判定", async () => {
@@ -1385,15 +1320,9 @@ describe("C# 语言包（迭代19）", () => {
 			].join("\n"),
 		});
 		const r = await scanProject(root, { useCache: false });
-		const fire = by(r).get("G.cs::Pub2.Fire") as { purity: number } | undefined;
-		expect(fire).toBeDefined();
-		expect(fire).toBeDefined();
-		// 非 private 事件：handler io 确定传播（展开边）→ IMPURE（修复前：事件不建模 → 触发落 ? →
-		// UNKNOWN——效应归因缺失）；可见性守卫 ? 在 handler 纯时体现（把 PURE 抬到 UNKNOWN，防假纯）
-		expect(fire!.purity).toBe(2);
-		expect(
-			(fire as unknown as { effects: Set<string> }).effects.has("io"),
-		).toBe(true);
+		expect(block(r, 'Pub2.Wire').chunk.direct.has('state')).toBe(true);
+		expect(block(r, 'Pub2.Handle').chunk.direct.has('io')).toBe(true);
+		unresolved(r, 'Pub2.Fire', 'OnChanged');
 	});
 
 	it("迭代43 B：可见性守卫——public 事件 + 纯 handler 触发端 ?（防假 PURE）", async () => {
@@ -1410,9 +1339,8 @@ describe("C# 语言包（迭代19）", () => {
 		const r = await scanProject(root, { useCache: false });
 		const fire = by(r).get("H.cs::Pub3.Fire") as { purity: number } | undefined;
 		expect(fire).toBeDefined();
-		// handler 纯但事件 public：外部订阅不可见 → 触发端 ?（UNKNOWN）——
-		// 守卫公式 sub_static(e) ∪ {?}；private 事件则确定 PURE（测试 1）
-		expect(fire!.purity).toBe(1);
+		expect(fire!.purity).toBe(Purity.UNKNOWN);
+		unresolved(r, 'Pub3.Fire', 'OnChanged');
 	});
 
 	it("迭代43 r2：static-init 单元——隐式纯反例（static init io + 无显式 ctor + new C() 不得翻 PURE）", async () => {
@@ -1428,14 +1356,8 @@ describe("C# 语言包（迭代19）", () => {
 			].join("\n"),
 		});
 		const r = await scanProject(root, { useCache: false });
-		const make = by(r).get("S.cs::User.Make") as
-			| { purity: number; effects: Set<string> }
-			| undefined;
-		expect(make).toBeDefined();
-		// 工程评审 E2：staticInit 边必须计入 bodyEdges——隐式纯分支（闭包零调用才判纯）
-		// 被提前 return 保护；否则 new C() 翻 PURE 假纯（S1）
-		expect(make!.purity).toBe(2);
-		expect(make!.effects.has("fs")).toBe(true);
+		expect(block(r, 'S.<static-init>').chunk.direct.has('fs')).toBe(true);
+		unresolved(r, 'User.Make');
 	});
 
 	it("迭代43 r2：static-init 单元——实例字段初始化器不执行于静态访问（过近似消除）", async () => {
@@ -1452,11 +1374,10 @@ describe("C# 语言包（迭代19）", () => {
 			].join("\n"),
 		});
 		const r = await scanProject(root, { useCache: false });
-		const use = by(r).get("Q.cs::User.Use") as { purity: number } | undefined;
-		expect(use).toBeDefined();
-		// 拆分前：class chunk 并集含实例字段初始化器 → Use IMPURE（S2 过近似）；
-		// 拆分后：静态访问只并 static-init 单元 → 实例初始化器不执行 → Use PURE（精确）
-		expect(use!.purity).toBe(0);
+		expect(block(r, 'Q').chunk.direct.has('fs')).toBe(true);
+		expect(block(r, 'Q.Get').purity).toBe(Purity.PURE);
+		expect(r.verdicts.some(v => v.chunk.name === 'Q.<static-init>')).toBe(false);
+		unresolved(r, 'User.Use', 'Get');
 	});
 
 	it("迭代43 诊断修复：attribute 参数 + using 声明不产生调用点（B5 通道排除）", async () => {
@@ -1514,7 +1435,7 @@ describe("C# 语言包（迭代19）", () => {
 		expect(t!.purity).toBe(0);
 	});
 
-	it("迭代44 候选3：泛型调用目标 + global:: 限定不再落 <unresolved>", async () => {
+	it("泛型 G 保留名称；global:: 限定属性未知；Math 对照不变", async () => {
 		const root = project("unresolved44", {
 			"U.cs": [
 				"using System;",
@@ -1534,12 +1455,9 @@ describe("C# 语言包（迭代19）", () => {
 		});
 		const r = await scanProject(root, { useCache: false });
 		expect(r.stats.parseErrors).toBe(0);
-		// 修复后：G<int>() 解析到 G（generic_name 剥壳）；global::System.String.Empty → obj=System → frameworkPure/missTable
-		// 不再落 <unresolved>——验证方式：全库无 <unresolved> unknownCalls
-		for (const x of r.verdicts) {
-			for (const uc of x.chunk.unknownCalls || []) {
-				expect(uc.attr).not.toBe("<unresolved>");
-			}
-		}
+		expect(block(r, 'U.M').purity).toBe(Purity.PURE);
+		expect(block(r, 'U.G').purity).toBe(Purity.PURE);
+		unresolved(r, 'U.Call', 'G');
+		unresolved(r, 'U.Read');
 	});
 });

@@ -1,3 +1,4 @@
+import { scanIndexed } from "../scip-fixture";
 import { describe, it, expect } from "vitest";
 import { join } from "node:path";
 import { scanProject } from "../../src/index";
@@ -15,7 +16,15 @@ function index(report: { verdicts: Verdict[] }): Map<string, Verdict> {
 
 describe("E2E: goapp（Go——真实项目 hugo 驱动的盲区固化）", () => {
 	it("跨包调用（目录包解析）+ 效应表命中 + 传染链", async () => {
-		const report = await scanProject(FIX);
+		const plain = index(await scanProject(FIX));
+		expect(plain.get("helper/export.go::Export")!.chunk.direct.has("fs")).toBe(true);
+		expect(plain.get("main.go::main")!.effects.has("fs")).toBe(false);
+		expect(plain.get("main.go::main")!.chunk.calls.has("?")).toBe(true);
+		const report = await scanIndexed(FIX, [
+			["helper/export.go", "bare", "helper/util.go", "bare", 2, 1],
+			["main.go", "Export", "helper/export.go", "Export", 0, 1],
+			["main.go", "rootHelper", "rootutil.go", "rootHelper", 0, 1],
+		]);
 		const by = index(report);
 
 		// Export：os.ReadFile（别名 f "os"）→ fs 效应源 chain=0

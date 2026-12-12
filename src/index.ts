@@ -22,6 +22,7 @@ export const defaultPacks = [
 export async function scanProject(
 	root: string,
 	opts?: {
+		scip?: string;
 		useCache?: boolean;
 		cacheDir?: string;
 		/** 标注回读：chunk.id → PURE/IMPURE（AI 标注闭环的注入端）。 */
@@ -33,6 +34,7 @@ export async function scanProject(
 	const ParserCtor = await initParser();
 	const options: ScanOptions = {
 		root,
+		scip: opts?.scip,
 		useCache: opts?.useCache ?? false,
 		cacheDir: opts?.cacheDir,
 		packs: defaultPacks,
@@ -120,3 +122,12 @@ export {
 	isFirstParty,
 } from "./core/gov";
 export type { DupGroup, TestCoverageView, DeadChunk } from "./core/gov";
+
+export {evolution,readWindow,type Evolution} from './history/evolution';
+export type {ScipEdge,SemanticStatus} from './core/types';
+
+export type {Study,StudyOptions} from './lab/study';
+/** Opt-in multi-pass analysis; never executed by scanProject. */
+export async function study(root:string,options?:import('./lab/study').StudyOptions){
+ return (await import('./lab/study.js')).study(root,options);
+}

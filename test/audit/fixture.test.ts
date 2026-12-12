@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { join } from "node:path";
-import { scanProject } from "../../src/index";
+import { scanProject, Purity } from '../../src/index';
 
 /**
  * C# 真实项目 fixture（迭代22：InitDeity 模式锁定——C# 语言包修复的防回归网兜）。
@@ -29,14 +29,15 @@ describe("C# 真实项目 fixture（迭代22）", () => {
 		for (const f of errFiles) expect(f).toContain("ChineseEnum");
 	});
 
-	it("AutomationSnapshot：快照构建判 state（transform.position + 状态读）", async () => {
+	it("AutomationSnapshot：缓存写入归属独立方法，快照属性读取和调用未解析", async () => {
 		const r = await scanProject(root, { useCache: false });
-		const snap = by(r).get(
-			"AutomationSnapshot.cs::RuntimeMainlineAutopilot.BuildSnapshot",
-		) as { purity: number; effects: Set<string> } | undefined;
-		expect(snap).toBeDefined();
-		expect(snap!.purity).toBe(2); // IMPURE（state）
-		expect(snap!.effects.has("state")).toBe(true);
+		const snap = r.verdicts.find(v => v.chunk.name === 'RuntimeMainlineAutopilot.BuildSnapshot')!;
+		const cache = r.verdicts.find(v => v.chunk.name === 'RuntimeMainlineAutopilot.EnsureInteractiveCache')!;
+		expect(cache.chunk.direct.has('state')).toBe(true);
+		expect(snap.purity).toBe(Purity.UNKNOWN);
+		expect(snap.effects.has('state')).toBe(false);
+		expect([...snap.chunk.calls]).toEqual(['?']);
+		expect(snap.chunk.unknownCalls.map(c => c.attr)).toEqual(expect.arrayContaining(['EnsureInteractiveCache','lastObservedPosition']));
 	});
 
 	it("CoroAsync：协程/async 方法判 IMPURE（Debug.Log io + Task clock）", async () => {
@@ -95,7 +96,7 @@ describe("C# 真实项目 fixture（迭代22）", () => {
 		expect(update!.effects.has("state")).toBe(true);
 	});
 
-	it("EventSubscribe：事件订阅不崩溃；Wire 无效应（事件不建模）", async () => {
+	it("EventSubscribe：订阅写状态；Invoke 不猜测处理器", async () => {
 		const r = await scanProject(root, { useCache: false });
 		// 目录含 ChineseEnum.cs（中文标识符 parseError=1 预期）——EventSubscribe 自身无 ERROR
 		const wire = by(r).get("EventSubscribe.cs::EventSubscribe.Wire") as
@@ -104,8 +105,7 @@ describe("C# 真实项目 fixture（迭代22）", () => {
 		expect(wire).toBeDefined();
 		// 事件 += 修改事件字段 → state 写（extractor 裸标识符写判定——Wire IMPURE 语义正确）
 		expect(wire!.purity).toBe(2);
-		// 迭代43 B：事件触发通道——Raise 的 OnLevelChanged?.Invoke() 展开订阅 handler 边
-		// （HandleLevel key 出现在 Raise 的 calls 中）；事件 public → 触发端保持 ?（守卫）
+		// 事件触发不意味着订阅一定执行。
 		const raise = by(r).get("EventSubscribe.cs::EventSubscribe.Raise") as
 			| { purity: number; calls?: string[] }
 			| undefined;
@@ -119,6 +119,9 @@ describe("C# 真实项目 fixture（迭代22）", () => {
 				| undefined
 		)?.chunk.key;
 		expect(handleKey).toBeDefined();
-		expect(calls.has(handleKey!)).toBe(true); // 事件触发 → 订阅 handler 边
+		expect(calls.has(handleKey!)).toBe(false);
+		expect([...calls]).toEqual(['?']);
+		const invoke = r.verdicts.find(v => v.chunk.name === 'EventSubscribe.Raise')!;
+		expect(invoke.chunk.unknownCalls.map(c => c.attr)).toContain('Invoke');
 	});
 });

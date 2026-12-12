@@ -1,3 +1,4 @@
+import { scanIndexed } from "../scip-fixture";
 // 迭代49：技术债 HTML 可视化（renderTechdebtHtml 插件化）——通用性 + 结构完整性测试
 import { describe, expect, it } from "vitest";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
@@ -101,7 +102,13 @@ describe("renderTechdebtHtml（迭代49 插件化）", () => {
 				// src 直接调 io（direct 源）→ mid 调 src → top 调 mid：传播深度 2
 				"import os\ndef src():\n    os.system('x')\ndef mid():\n    return src()\ndef top():\n    return mid()\n",
 			);
-			const res = await scanProject(dir, { useCache: false });
+			const plain = await scanProject(dir, { useCache: false });
+			expect(plain.verdicts.find(v => v.chunk.name === 'top')!.chunk.calls.has('?')).toBe(true);
+			expect(renderTechdebtHtml(plain.verdicts, plain.stats)).not.toContain('src → mid → top');
+			const res = await scanIndexed(dir, [
+				['a.py', 'mid', 'a.py', 'mid'],
+				['a.py', 'src', 'a.py', 'src'],
+			], { useCache: false });
 			const html = renderTechdebtHtml(res.verdicts, res.stats);
 			// 含 2 跳传播链（src→mid→top 的 top 深度 2）；标题 maxPropDepth=2
 			expect(html).toMatch(/项目最大 2 跳/);

@@ -31,13 +31,21 @@
   "scripts": {
     "build": "node node_modules/typescript/bin/tsc",
     "test": "node node_modules/vitest/vitest.mjs run",
+    "study": "node dist/cli.js study",
+    "quality": "node scripts/lab/quality.cjs",
+    "quality:strict": "node scripts/lab/quality.cjs --strict",
+    "bench": "node scripts/bench/run.cjs",
     "scan:self": "node dist/cli.js scan src",
     "cases": "node scripts/fetch-case.cjs",
     "prepare": "node node_modules/typescript/bin/tsc"
   },
   "dependencies": {
+    "@bufbuild/protobuf": "2.17.0",
+    "@scip-code/scip": "0.10.0",
+    "tree-sitter-wasm": "1.1.4",
     "tree-sitter-wasms": "^0.1.13",
-    "web-tree-sitter": "^0.22.6"
+    "web-tree-sitter": "^0.22.6",
+    "web-tree-sitter-modern": "npm:web-tree-sitter@0.25.10"
   },
   "devDependencies": {
     "@types/node": "^26.2.0",

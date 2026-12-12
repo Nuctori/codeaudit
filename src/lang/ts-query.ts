@@ -110,8 +110,8 @@ const IMPORT_SCM: Readonly<Record<string, string>> = {
 	typescript: `
 		(import_statement
 			source: (string) @esm.src) @esm.imp
-		(export_statement
-			source: (string) @esm.src) @esm.reexp
+		(export_statement) @esm.reexp
+		(call_expression function: (member_expression object: (parenthesized_expression (await_expression))) @esm.member)
 		(variable_declarator
 			name: [(identifier) (object_pattern)] @cjs.name
 			value: (call_expression
@@ -386,6 +386,21 @@ export function extractImportsByQuery(
 	return runImportQuery(q, root, syn.pack.name);
 }
 
+/** Site-local synthetic binding: it cannot collide with any ECMAScript identifier. */
+function awaitedImport(node: SyntaxNode): RawImport | null {
+	if (node.type !== 'member_expression' || node.hasError) return null;
+	const object = node.childForFieldName('object');
+	if (object?.type !== 'parenthesized_expression') return null;
+	const awaited = object.namedChildren.find(c => c.type === 'await_expression');
+	const call = awaited?.namedChildren.find(c => c.type === 'call_expression');
+	if (!call || call.childForFieldName('function')?.type !== 'import') return null;
+	const args = call.childForFieldName('arguments')?.namedChildren.filter(c => c.type !== 'comment');
+	const literal = args?.[0];
+	const member = node.childForFieldName('property');
+	if (!args || args.length !== 1 || literal?.type !== 'string' || literal.text.includes('\\') || member?.type !== 'property_identifier') return null;
+	return {local: `@import:${node.startIndex}`, module: stripQuotes(literal.text), imported: member.text};
+}
+
 function runImportQuery(
 	q: Parser.Query,
 	root: SyntaxNode,
@@ -454,25 +469,36 @@ function runImportQuery(
 		const map = captureMap(m.captures);
 		const imp = map.get("esm.imp");
 		const reexp = map.get("esm.reexp");
-		const src = map.get("esm.src");
+		const member = map.get('esm.member');
+		if (member) {
+			const binding = awaitedImport(member);
+			if (binding) out.push(binding);
+			continue;
+		}
+		const src = map.get("esm.src") ?? reexp?.childForFieldName('source');
+		if ((imp ?? reexp)?.children.some(c => c.type === 'type')) continue;
 		if (imp && src) {
 			const module = stripQuotes(src.text);
 			const clause = imp.children.find((c) => c.type === "import_clause") ?? null;
 			readEsmClause(clause, module, out);
 			continue;
 		}
-		if (reexp && src) {
-			const module = stripQuotes(src.text);
+		if (reexp) {
+			const module = src ? stripQuotes(src.text) : '';
+			const forwarded: RawImport[] = [];
 			const nsexp = reexp.children.find((c) => c.type === "namespace_export");
 			if (nsexp) {
 				const nsNode = nsexp.children.find(isIdent);
-				if (nsNode) out.push({ local: nsNode.text, module, imported: null });
+				if (nsNode) forwarded.push({ local: nsNode.text, module, imported: null });
 			} else if (reexp.children.some((c) => c.type === "*")) {
-				out.push({ local: "*", module, imported: "*" });
+				forwarded.push({ local: "*", module, imported: "*" });
 			}
-			const clause =
-				reexp.children.find((c) => c.type === "export_clause") ?? null;
-			readEsmClause(clause, module, out);
+			const clause = reexp.children.find(c => c.type === 'export_clause') ?? null;
+			readEsmClause(clause, module, forwarded);
+			for (const item of forwarded) {
+				const entry = {...item, reexport: src ? 'from' : 'local'};
+				out.push(entry);
+			}
 			continue;
 		}
 		const cjsName = map.get("cjs.name");
@@ -523,7 +549,7 @@ export function findDefaultExportByQuery(
 	const q = syn.defaultExportQuery;
 	if (!q) return null;
 	for (const { node } of q.captures(root)) {
-		if (!node.children.some((c) => syn.exportStmtTokens.has(c.text))) continue;
+		if (!node.children.some(c => c.type === 'default' && syn.exportStmtTokens.has(c.text))) continue;
 		for (const c of node.children) {
 			if (syn.chunkNodes.has(c.type)) {
 				const nameNode = c.childForFieldName("name");
@@ -579,6 +605,7 @@ function readEsmClause(
 ): void {
 	if (!clause) return;
 	const pushSpec = (spec: SyntaxNode): void => {
+		if (spec.children.some(c => c.type === 'type')) return;
 		const ids = spec.children.filter(isIdent);
 		if (ids.length === 1) {
 			out.push({ local: ids[0]!.text, module, imported: ids[0]!.text });
@@ -737,6 +764,11 @@ export function flattenCallTarget(
 		return inner ? flattenCallTarget(inner, syn) : null;
 	}
 	if (syn.memberNodes.has(node.type)) {
+		if (node.type === 'member_expression' && node.parent?.type === 'call_expression' &&
+			(syn.pack.name === 'typescript' || syn.pack.name === 'javascript' || syn.pack.name === 'tsx')) {
+			const binding = awaitedImport(node);
+			if (binding) return binding.local;
+		}
 		if (node.type === "conditional_access_expression") {
 			const expr = node.children[0];
 			const binding = node.children.find((c) => syn.memberWrapNodes.has(c.type));

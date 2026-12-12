@@ -16,8 +16,12 @@ export function resolveEsmModule(
 	extensions: readonly string[],
 ): string | null {
 	if (!module.startsWith(".")) return null; // 外部包
-		const base = posix(normalize(join(dirname(fromFile), module)));
-	const candidates: string[] = [base]; // 带扩展名说明符：./b.js 直接命中（不再生成 b.js.js）
+	const base = posix(normalize(join(dirname(fromFile), module)));
+	const candidates: string[] = [base]; // 优先保留真实 .js 文件。
+	if (/\.js$/.test(base) && /\.tsx?$/.test(fromFile)) {
+		// NodeNext projects often spell the emitted extension even in source barrels.
+		candidates.push(base.slice(0, -3) + '.ts', base.slice(0, -3) + '.tsx');
+	}
 	for (const ext of extensions) candidates.push(base + ext);
 	for (const ext of extensions)
 		candidates.push(posix(normalize(join(base, "index" + ext))));

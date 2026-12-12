@@ -1,3 +1,4 @@
+import { scanIndexed } from "../scip-fixture";
 import { describe, it, expect, afterAll } from "vitest";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -41,7 +42,13 @@ describe("迭代44-r4：模块聚合 + 文件依赖（重构决策视图）", ()
 	});
 
 	it("outDepsOf/inDepsOf 文件级边（calls key 反解）", async () => {
-		const r = await scanProject(dir, { useCache: false });
+		const plain = await scanProject(dir, { useCache: false });
+		expect(outDepsOf(plain.verdicts, "Mod/A.cs")).toEqual([]);
+		expect(inDepsOf(plain.verdicts, "Mod/A.cs")).toEqual([]);
+		const r = await scanIndexed(dir, [
+			["Mod/A.cs", "pure", "Mod/B.cs", "pure"],
+			["Other/C.cs", "io", "Mod/A.cs", "io"],
+		], { useCache: false });
 		const out = outDepsOf(r.verdicts, "Mod/A.cs");
 		expect(out.some((d) => d.file === "Mod/B.cs")).toBe(true); // A 调 B
 		const inn = inDepsOf(r.verdicts, "Mod/A.cs");

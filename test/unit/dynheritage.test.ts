@@ -1,3 +1,7 @@
+import { initParser, loadLanguage } from '../../src/loader';
+import { Extractor } from '../../src/lang/extractor';
+import { csharpPack } from '../../src/lang/packs/csharp';
+import { readFileSync } from 'node:fs';
 import { describe, it, expect } from "vitest";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,11 +29,20 @@ describe("迭代44-r3：hasDynamicExtends 误判修复（痛点2 根因）", () 
 			].join("\n"),
 		);
 		const r = await scanProject(dir, { useCache: false });
-		// 修复前：dynamic=true → C# 语言级降级 → S.Run 的 Init 裸名调用 unknown
-		const run = r.verdicts.find((x) => x.chunk.name === "S.Run");
-		expect(run).toBeDefined();
-		expect(run!.purity).toBe(Purity.IMPURE); // Init 解析成功（Console io 传播）
-		expect(run!.chunk.unknownSites ?? 0).toBe(0);
+		const parser = new Extractor(await initParser(), csharpPack, await loadLanguage(csharpPack));
+		try {
+			const raw = parser.extract(readFileSync(join(dir,'A.cs'),'utf8'),'A.cs');
+			expect(raw.hasDynamicExtends).not.toBe(true);
+			expect(raw.classExtends?.Editor).toContain('OdinEditor');
+			expect(raw.classExtends?.EditorOnly).toContain('Base');
+		} finally { parser.dispose(); }
+		const run = r.verdicts.find(x => x.chunk.name === 'S.Run')!;
+		const init = r.verdicts.find(x => x.chunk.name === 'S.Init')!;
+		expect(init.chunk.direct.has('io')).toBe(true);
+		expect([...run.chunk.calls]).toEqual(['?']);
+		expect(run.chunk.unknownCalls.map(c => c.attr)).toContain('Init');
+		expect(run.purity).toBe(Purity.UNKNOWN);
+		expect(run.effects.has('io')).toBe(false);
 		// 其他类不受语言级降级影响
 		const base = r.verdicts.find((x) => x.chunk.name === "Base");
 		expect(base).toBeDefined();

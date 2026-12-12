@@ -1,3 +1,4 @@
+import { scanIndexed } from "../scip-fixture";
 import { describe, it, expect } from "vitest";
 import { join } from "node:path";
 import { scanProject } from "../../src/index";
@@ -15,7 +16,23 @@ function index(report: { verdicts: Verdict[] }): Map<string, Verdict> {
 
 describe("E2E: pyshop（Python）", () => {
   it("传染链：db→service→api 逐层加深，纯函数保持纯，跨文件环终止", async () => {
-    const report = await scanProject(join(FIX, "pyshop"));
+    const root = join(FIX, "pyshop");
+    const plain = index(await scanProject(root));
+    expect(plain.get("db.py::connect")!.effects.has("db")).toBe(true);
+    expect(plain.get("service.py::create_user")!.purity).toBe(Purity.UNKNOWN);
+    expect(plain.get("cyc_a.py::ping")!.chunk.calls.has(plain.get("cyc_b.py::pong")!.chunk.key)).toBe(false);
+    const report = await scanIndexed(root, [
+      ["db.py", "connect", "db.py", "connect", 2],
+      ["db.py", "connect", "db.py", "connect", 3],
+      ["service.py", "save_user", "db.py", "save_user"],
+      ["service.py", "format_name", "utils.py", "format_name"],
+      ["service.py", "validate_user", "utils.py", "validate_user"],
+      ["service.py", "create_user", "service.py", "create_user"],
+      ["api.py", "batch_create", "service.py", "batch_create"],
+      ["cyc_a.py", "pong", "cyc_b.py", "pong"],
+      ["cyc_b.py", "ping", "cyc_a.py", "ping"],
+    ]);
+    expect(report.stats.cycles).toBeGreaterThan(0);
     const by = index(report);
 
     // 种子：connect 直接触 sqlite3 → chain 0（db 效应类，用户需求效应分化）
@@ -27,6 +44,8 @@ describe("E2E: pyshop（Python）", () => {
     // conn.execute 是局部对象方法 → 记 `?`：audit 悲观链=0（未知视为潜在效应源），dev 链=1，区间非零
     expect(by.get("db.py::save_user")!.chain).toBe(0);
     expect(by.get("db.py::save_user")!.chainCertain).toBe(false);
+    expect(by.get("db.py::save_user")!.chunk.calls.has(connect.chunk.key)).toBe(true);
+    expect(by.get("db.py::save_user")!.chainDev).toBe(1);
     // create_user 无自身 `?`（裸名调用）→ audit 链=1（经 save_user）
     expect(by.get("service.py::create_user")!.chain).toBe(1);
     // batch_create / handle_request 自身含 `?`（created.append / req.get）→ audit 链=0
@@ -57,7 +76,18 @@ describe("E2E: pyshop（Python）", () => {
 
 describe("E2E: tsapp（TypeScript）", () => {
   it("命名空间导入效应、桶文件再导出跟随、this 方法边、console 效应", async () => {
-    const report = await scanProject(join(FIX, "tsapp"));
+    const root = join(FIX, "tsapp");
+    const plain = index(await scanProject(root));
+    expect(plain.get("src/db.ts::saveUser")!.purity).toBe(Purity.IMPURE);
+    expect(plain.get("src/service.ts::UserService.save")!.purity).toBe(Purity.UNKNOWN);
+    const report = await scanIndexed(root, [
+      ["src/service.ts", "saveUser", "src/db.ts", "saveUser"],
+      ["src/service.ts", "isValid", "src/util.ts", "isValid"],
+      ["src/service.ts", "titleCase", "src/util.ts", "titleCase"],
+      ["src/service.ts", "save", "src/service.ts", "save"],
+      ["src/cycA.ts", "stepB", "src/cycB.ts", "stepB"],
+      ["src/cycB.ts", "stepA", "src/cycA.ts", "stepA"],
+    ]);
     const by = index(report);
 
     // fs.writeFileSync 经 import * as fs → io，chain 0
@@ -69,10 +99,12 @@ describe("E2E: tsapp（TypeScript）", () => {
     // 迭代40 M6：payload.name 属性读取（动态 receiver）→ ? 归零 audit 链——乐观链 chainDev 保留传染深度
     const svcSave = by.get("src/service.ts::UserService.save")!;
     expect(svcSave.purity).toBe(Purity.IMPURE);
+    expect(svcSave.chunk.calls.has(save.chunk.key)).toBe(true);
     expect(svcSave.chainDev).toBe(1);
 
     // this.save 解析为类内方法 → batch chainDev 2
     const batch = by.get("src/service.ts::UserService.batch")!;
+    expect(batch.chunk.calls.has(svcSave.chunk.key)).toBe(true);
     expect(batch.chainDev).toBe(2);
 
     // console.log → io（handle 自己是效应源）
@@ -83,8 +115,12 @@ describe("E2E: tsapp（TypeScript）", () => {
     // 未知名词 some-lib → UNKNOWN
     expect(by.get("src/handler.ts::risky")!.purity).toBe(Purity.UNKNOWN);
 
-    // 纯工具：无成员调用 → 纯；titleCase 含参数方法调用（s.split/map/join）→ 诚实未知
-    expect(by.get("src/util.ts::isValid")!.purity).toBe(Purity.PURE);
+    // u.name 和 u.name.length 可能执行 getter；索引只绑定调用，不证明数据属性无效应。
+    const valid = by.get("src/util.ts::isValid")!;
+    expect(valid.purity).toBe(Purity.UNKNOWN);
+    expect(valid.chunk.direct.size).toBe(0);
+    expect(valid.chunk.calls.has("?")).toBe(true);
+    expect(svcSave.chunk.calls.has(valid.chunk.key)).toBe(true);
     expect(by.get("src/util.ts::titleCase")!.purity).toBe(Purity.UNKNOWN);
 
     // 环终止且纯
@@ -95,7 +131,14 @@ describe("E2E: tsapp（TypeScript）", () => {
 
 describe("E2E: jsapp（JavaScript / CommonJS）", () => {
   it("require 命名空间解析 + fs 效应传播", async () => {
-    const report = await scanProject(join(FIX, "jsapp"));
+    const root = join(FIX, "jsapp");
+    const plain = index(await scanProject(root));
+    expect(plain.get("store.js::write")!.purity).toBe(Purity.IMPURE);
+    expect(plain.get("handler.js::handlePut")!.purity).toBe(Purity.UNKNOWN);
+    const report = await scanIndexed(root, [
+      ["handler.js", "write", "store.js", "write"],
+      ["handler.js", "normalize", "handler.js", "normalize", 1],
+    ]);
     const by = index(report);
 
     expect(by.get("store.js::write")!.chain).toBe(0);

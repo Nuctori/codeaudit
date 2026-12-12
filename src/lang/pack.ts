@@ -16,6 +16,8 @@ export const UNRESOLVED_TARGET = "<unresolved>";
 
 /** 原始调用点（解析前）。target 为点连文本，如 "os.getcwd"、"this.save"、"print"。 */
 export interface RawCall {
+	/** 实际被调用标识符的 UTF-16 零基半开区间 [起行,起列,止行,止列]。 */
+	readonly callRange?: readonly number[];
 	/** 完整点连名，如 "os.getcwd"；裸名为 "print"。 */
 	readonly target: string;
 	/** 点连调用的首段（对象），裸名为 null。 */
@@ -47,6 +49,10 @@ export interface RawImport {
 
 /** 提取阶段的原始 chunk（尚未链接）。 */
 export interface RawChunk {
+	/** 局部声明（不含对外部变量的重写）。 */
+	readonly declared?: readonly string[];
+	/** 声明标识符的 UTF-16 零基半开区间 [起行,起列,止行,止列]。 */
+	readonly nameRange?: readonly number[];
 	/** 文件内限定名："Svc.save" / "handle" / "<module>"。 */
 	readonly name: string;
 	readonly line: number;

@@ -1,3 +1,4 @@
+import { scanIndexed } from "../scip-fixture";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -39,9 +40,7 @@ function project(name: string, files: Record<string, string>): string {
 	return root;
 }
 
-function byName(r: {
-	verdicts: { chunk: { name: string; file: string }; purity: number }[];
-}): Map<string, (typeof r.verdicts)[number]> {
+function byName(r: Awaited<ReturnType<typeof scanProject>>) {
 	return new Map(r.verdicts.map((v) => [v.chunk.name, v]));
 }
 
@@ -322,7 +321,7 @@ describe("law:edge-case（A6 S2/S4 通道穷举——构造器/继承/模块/泛
 		expect(byName(r).get("f")!.purity).toBe(Purity.UNKNOWN);
 	});
 
-	it("重载失败：C# 同限定名多定义 → 全候选并集边（无静默 ∅）——一候选 io 则调用方 IMPURE", async () => {
+	it("C# 重载：无索引不取并集，显式 int 重载不受 string 重载 io 污染", async () => {
 		const root = project("ct9-overload", {
 			"C.cs": [
 				"class C {",
@@ -337,8 +336,16 @@ describe("law:edge-case（A6 S2/S4 通道穷举——构造器/继承/模块/泛
 		});
 		const r = await scanProject(root, { useCache: false });
 		const f = byName(r).get("C.F")!;
-		// 重载歧义 → 并集边（迭代37 P1-3）：不静默选一，io 重载必须传播
-		expect(f.purity).toBe(Purity.IMPURE);
+		expect(f.purity).toBe(Purity.UNKNOWN);
+		expect([...f.chunk.calls]).toEqual([UNKNOWN_TARGET]);
+		const indexed = await scanIndexed(root, [["C.cs","M","C.cs","M",2,0]]);
+		const caller = indexed.verdicts.find(v=>v.chunk.name==="C.F")!;
+		const methods = indexed.verdicts.filter(v=>v.chunk.name==="C.M");
+		expect(methods).toHaveLength(2);
+		expect(methods.find(v=>v.chunk.line===3)!.effects.has("io")).toBe(true);
+		expect(caller.chunk.calls.has(methods.find(v=>v.chunk.line===2)!.chunk.key)).toBe(true);
+		expect(caller.chunk.calls.has(methods.find(v=>v.chunk.line===3)!.chunk.key)).toBe(false);
+		expect(caller.effects.has("io")).toBe(false);
 	});
 });
 
@@ -360,7 +367,10 @@ describe("law:functoriality（轮8 作用域化自身边界）", () => {
 				"}",
 			].join("\n"),
 		});
-		const r = await scanProject(root, { useCache: false });
+		const plain = (await scanProject(root)).verdicts.find(v=>v.chunk.name === "Svc.Make")!;
+		expect(plain.purity).toBe(Purity.UNKNOWN);
+		expect([...plain.chunk.calls]).toEqual([UNKNOWN_TARGET]);
+		const r = await scanIndexed(root, [["a.cs","Svc","b.cs","Svc",1,1]]);
 		const make = r.verdicts.find(
 			(v) => v.chunk.file === "a.cs" && v.chunk.name === "Svc.Make",
 		)!;
@@ -381,14 +391,14 @@ describe("law:functoriality（轮8 作用域化自身边界）", () => {
 				"}",
 			].join("\n"),
 		});
-		const r = await scanProject(root, { useCache: false });
+		const r = await scanIndexed(root, [["a.cs","Helper","b.cs","Helper"]]);
 		const use = r.verdicts.find(
 			(v) => v.chunk.file === "a.cs" && v.chunk.name === "Svc.Use",
 		)!;
 		expect(use.purity).toBe(Purity.IMPURE);
 	});
 
-	it("Python 模块私有类跨模块引用：b.py 星号导入 a.py 后 Svc.helper(None) → 回退并集解析到 a.py（单候选正确）", async () => {
+	it("Python 星号导入：跨模块引用须有 helper 索引证据", async () => {
 		const root = project("ct9-py-wildcard", {
 			"a.py": [
 				"class Svc:",
@@ -401,16 +411,16 @@ describe("law:functoriality（轮8 作用域化自身边界）", () => {
 				"    return Svc.helper(None)",
 			].join("\n"),
 		});
-		const r = await scanProject(root, { useCache: false });
-		const via = r.verdicts.find((v) => v.chunk.file === "b.py")!;
-		expect(via.purity).toBe(Purity.PURE); // 解析到 a.py 的纯 helper（并集回退正确解析）
+		const r = await scanIndexed(root, [["b.py","helper","a.py","helper"]]);
+		const via = r.verdicts.find(v=>v.chunk.file === "b.py" && v.chunk.name === "via")!;
+		expect(via.purity).toBe(Purity.PURE);
 		const helperKey = r.verdicts.find(
 			(v) => v.chunk.file === "a.py" && v.chunk.name === "Svc.helper",
 		)!.chunk.key;
 		expect(via.chunk.calls.has(helperKey)).toBe(true); // 真边（非静默 ∅）
 	});
 
-	it("TS 调用方文件同名类 → 局部优先（轮8 语义保持：并图不改变本文件判定）", async () => {
+	it("TS：索引指向本文件类时，不并入另一文件同名类效应", async () => {
 		const root = project("ct9-ts-local", {
 			"a.ts": [
 				"class Svc {",
@@ -424,8 +434,10 @@ describe("law:functoriality（轮8 作用域化自身边界）", () => {
 				"}",
 			].join("\n"),
 		});
-		const r = await scanProject(root, { useCache: false });
-		const via = r.verdicts.find((v) => v.chunk.file === "a.ts")!;
+		const r = await scanIndexed(root, [["a.ts","helper","a.ts","helper"]]);
+		const via = r.verdicts.find(v=>v.chunk.file === "a.ts" && v.chunk.name === "via")!;
+		const local = r.verdicts.find(v=>v.chunk.file === "a.ts" && v.chunk.name === "Svc.helper")!;
+		expect([...via.chunk.calls]).toEqual([local.chunk.key]);
 		expect(via.purity).toBe(Purity.PURE); // 本文件 helper 纯；b.ts 同名类不泄漏
 	});
 });

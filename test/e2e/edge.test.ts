@@ -1,3 +1,4 @@
+import { scanIndexed } from "../scip-fixture";
 import { describe, it, expect } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -43,21 +44,36 @@ describe("E2E: 边界情况", () => {
   });
 
   it("Python 包内相对导入解析", async () => {
-    const r = await scanProject(join(FIX, "edge-pkg"));
+    const root = join(FIX, "edge-pkg");
+    const plain = index(await scanProject(root));
+    const rawRun = plain.get("pkg/core.py::run")!;
+    expect(rawRun.chunk.calls.has(plain.get("pkg/util.py::helper")!.chunk.key)).toBe(false);
+    expect(rawRun.purity).toBe(Purity.IMPURE);
+    const r = await scanIndexed(root, [["pkg/core.py", "helper", "pkg/util.py", "helper"]]);
     const by = index(r);
     // os.makedirs → io 种子
     const run = by.get("pkg/core.py::run")!;
     expect(run.purity).toBe(Purity.IMPURE);
     expect(run.chain).toBe(0);
-    // helper 是纯的（from .util import helper 解析成功，不留未知）
+    expect(run.chunk.calls.has(by.get("pkg/util.py::helper")!.chunk.key)).toBe(true);
     expect(by.get("pkg/util.py::helper")!.purity).toBe(Purity.PURE);
     expect(run.chainCertain).toBe(true);
   });
 
   it("TS 默认导出/导入解析", async () => {
-    const r = await scanProject(join(FIX, "edge-misc"));
+    const root = join(FIX, "edge-misc");
+    const raw = index(await scanProject(root)).get("consumer.ts::run")!;
+    expect(raw.purity).toBe(Purity.UNKNOWN);
+    expect(raw.chunk.calls.has("?")).toBe(true);
+    const r = await scanIndexed(root, [
+      ["consumer.ts", "Main", "def.ts", "main"],
+      ["def.ts", "compute", "def.ts", "compute", 0, 1],
+    ]);
     const by = index(r);
     const run = by.get("consumer.ts::run")!;
+    const main = by.get("def.ts::main")!;
+    expect(run.chunk.calls.has(main.chunk.key)).toBe(true);
+    expect(main.chunk.calls.has(by.get("def.ts::compute")!.chunk.key)).toBe(true);
     // run -> Main(默认导出 main) -> compute：边解析成功，整体纯
     expect(run.purity).toBe(Purity.PURE);
     expect(run.chainCertain).toBe(true);

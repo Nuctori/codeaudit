@@ -54,7 +54,7 @@ describe("迭代16 生产就绪测试（历史 Med 盲区）", () => {
 		teardown();
 	});
 
-	it("数组效应表规则：字面量数组方法走内建效应（map 纯 / 变异方法状态）", async () => {
+	it("数组 map 回调没有可验证的调用目标时不假设纯度", async () => {
 		setup();
 		const root = project("arrmod", {
 			"t.js":
@@ -63,7 +63,10 @@ describe("迭代16 生产就绪测试（历史 Med 盲区）", () => {
 		const r = await scanProject(root, { useCache: false });
 		const f = by(r).get("t.js::f") as { purity: number } | undefined;
 		expect(f).toBeDefined();
-		expect(f!.purity).toBe(0); // [].map 纯（回调纯）
+		expect(f!.purity).toBe(1);
+  const c=r.verdicts.find(v=>v.chunk.name==='f')!.chunk;
+  expect([...c.calls]).toEqual(['?']);
+  expect(c.unknownCalls.some(site=>site.attr==='map')).toBe(true);
 		teardown();
 	});
 

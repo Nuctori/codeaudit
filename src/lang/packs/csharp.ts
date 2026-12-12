@@ -957,6 +957,7 @@ const propertyReadSkipParents = [
 	"generic_name",
 	"type_parameter_list",
 	"type_parameter",
+	"type_parameter_constraints_clause",
 	"base_list",
 	"primary_constructor_base_type", // 迭代46 O-C6 对拍：主构造基类（record R(x) : Base(x)）的
 	// 类型名位——B5 identifier 通道不得把 Base 当运行时读（类型位置，无用户代码）

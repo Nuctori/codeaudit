@@ -21,7 +21,7 @@ function v(
 	return {
 		chunk: {
 			key,
-			file: `${key}.js`,
+			file: `${key.split("#")[0]}.js`, // 同一重载族共享文件；不同文件同名不是重载。
 			startLine: 1,
 			endLine: 2,
 			calls: new Set(opts.calls ?? []),
@@ -103,7 +103,10 @@ describe("graphMetrics（迭代14 视角 3 实施）", () => {
 			join(dir, "a.js"),
 			"module.exports = function a() { return b(); };\nmodule.exports.b = function b() { return a(); };\n",
 		);
-		const r = await scanProject(dir, { useCache: false });
+		const syntax=await scanProject(dir,{useCache:false});
+  expect(syntax.stats.cycles).toBeNull();
+  const {scanIndexed}=await import('../scip-fixture');
+  const r = await scanIndexed(dir,[['a.js','a','a.js','a'],['a.js','b','a.js','b',0,2]]);
 		const m = graphMetrics(r.verdicts);
 		expect(m.cyclicComponents).toBe(r.stats.cycles);
 		expect(m.selfLoopCount).toBe(0);

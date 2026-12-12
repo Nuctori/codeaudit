@@ -1,3 +1,6 @@
+import { initParser, loadLanguage } from '../../src/loader';
+import { Extractor } from '../../src/lang/extractor';
+import { Purity } from '../../src/core/types';
 // 迭代45 O-C5/O-C6 机检测试：heritageSkipNodes / propertyReadSkipParents 与 grammar 节点集对拍
 import { describe, it, expect } from "vitest";
 import {
@@ -78,10 +81,16 @@ describe("O-C5/O-C6 节点清单完备性机检（迭代45）", () => {
 			);
 			const r = await scanProject(dir, { useCache: false });
 			const g = r.verdicts.find((v) => v.chunk.name === "Derived.G");
-			// F() 是基类方法（implicitThis 经祖先闭包解析）——alias_qualified_name 基类必须
-			// 被接受（剥壳 Ns.Base → Base），否则语言级降级 → G 判 UNKNOWN
-			expect(g).toBeDefined();
-			expect(g!.purity).toBe(0); // PURE：F() 解析到纯方法，未降级
+			const parser = new Extractor(await initParser(), csharpPack, await loadLanguage(csharpPack));
+			try {
+				const raw = parser.extract(readFileSync(join(dir,'C.cs'),'utf8'),'C.cs');
+				expect(raw.hasDynamicExtends).not.toBe(true);
+				expect(raw.classExtends?.Derived).toContain('Base');
+			} finally { parser.dispose(); }
+			expect(r.verdicts.find(v => v.chunk.name === 'Base.F')!.purity).toBe(Purity.PURE);
+			expect(g!.purity).toBe(Purity.UNKNOWN);
+			expect([...g!.chunk.calls]).toEqual(['?']);
+			expect(g!.chunk.unknownCalls.map(c => c.attr)).toContain('F');
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -99,10 +108,16 @@ describe("O-C5/O-C6 节点清单完备性机检（迭代45）", () => {
 			);
 			const r = await scanProject(dir, { useCache: false });
 			const g = r.verdicts.find((v) => v.chunk.name === "Derived.G");
-			// 修复前：alias_qualified_name 无非 identifier 具名子（identifier "Base" 被排除）→
-			// dynamic=true → 语言级降级 → G 判 UNKNOWN。fallback 末位具名子后必须 PURE
-			expect(g).toBeDefined();
-			expect(g!.purity).toBe(0);
+			const parser = new Extractor(await initParser(), csharpPack, await loadLanguage(csharpPack));
+			try {
+				const raw = parser.extract(readFileSync(join(dir,'C.cs'),'utf8'),'C.cs');
+				expect(raw.hasDynamicExtends).not.toBe(true);
+				expect(raw.classExtends?.Derived).toContain('Base');
+			} finally { parser.dispose(); }
+			expect(r.verdicts.find(v => v.chunk.name === 'Base.F')!.purity).toBe(Purity.PURE);
+			expect(g!.purity).toBe(Purity.UNKNOWN);
+			expect([...g!.chunk.calls]).toEqual(['?']);
+			expect(g!.chunk.unknownCalls.map(c => c.attr)).toContain('F');
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

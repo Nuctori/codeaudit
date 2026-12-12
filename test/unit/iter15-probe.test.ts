@@ -1,3 +1,4 @@
+import { scanIndexed } from "../scip-fixture";
 import { describe, it, expect } from "vitest";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -32,7 +33,13 @@ describe("iter-15 probe: CJS export chunk boundary (extractor.cjsExportName @1ed
       "function use() { return arrow() + anon() + qual() + ident(); }",
       "module.exports = { use };",
     ].join("\n"));
-    const r = await scanProject(dir, { useCache: false });
+    const plain = await scanProject(dir, { useCache: false });
+    expect([...plain.verdicts.find(v => v.chunk.name === 'use')!.chunk.calls]).toEqual(['?']);
+    const r = await scanIndexed(dir, [
+      ['use.js', 'arrow', 'forms.js', 'arrow'],
+      ['use.js', 'anon', 'forms.js', 'anon'],
+      ['use.js', 'qual', 'forms.js', 'qual'],
+    ], { useCache: false });
     dump(r as never, "probe a");
     const names = new Set(r.verdicts.map((v) => v.chunk.name));
     expect(names.has("arrow")).toBe(true); // arrow_function RHS → chunk
@@ -66,23 +73,27 @@ describe("iter-15 probe: CJS export chunk boundary (extractor.cjsExportName @1ed
       join(dir, "use.js"),
       "const { foo } = require('./conflict');\nfunction use() { return foo(); }\n",
     );
-    const r = await scanProject(dir, { useCache: false });
+    const plain = await scanProject(dir, { useCache: false });
+    for (const name of ['caller','use']) {
+      expect([...plain.verdicts.find(v => v.chunk.name === name)!.chunk.calls]).toEqual(['?']);
+    }
+    const r = await scanIndexed(dir, [
+      ['conflict.js', 'foo', 'conflict.js', 'foo', 2, 1],
+      ['use.js', 'foo', 'conflict.js', 'foo', 1, 0],
+    ], { useCache: false });
     dump(r as never, "probe b");
     const foos = r.verdicts.filter((v) => v.chunk.name === "foo");
     expect(foos.length).toBe(2); // two chunks, same display name
     expect(new Set(foos.map((v) => v.chunk.key)).size).toBe(2); // distinct content-hash keys → no key collision
-    // bare-name call inside file and from-import both pick bySimple[0] (first in AST order)
-    const caller = r.verdicts.find((v) => v.chunk.name === "caller")!;
-    const firstFoo = foos[0]!;
-    // 迭代37 P1-3 并集边：同名顶层重定义 → 全候选建边（不再记 ?；两个 foo 均纯 → caller PURE）
-    expect(caller.chunk.calls.size).toBe(2);
-    expect(caller.chunk.calls.has("?")).toBe(false);
-    for (const f of foos) expect(caller.chunk.calls.has(f.chunk.key)).toBe(true);
-    const use = r.verdicts.find((v) => v.chunk.name === "use")!;
-    // from-import 解析：imported="foo" → bySimple 2 候选 → resolveSymbol 取 bySimple[0]（AST 序，
-    // 与 verdicts 序无关）——断言解析到任一 foo（不固定序）
-    expect(foos.some((f) => use.chunk.calls.has(f.chunk.key))).toBe(true);
-    expect(use.chunk.calls.size).toBe(1);
+    // SCIP distinguishes the lexical declaration from the property exported by CommonJS.
+    const local = foos.find(f => f.chunk.line === 2)!;
+    const exported = foos.find(f => f.chunk.line === 1)!;
+    const caller = r.verdicts.find(v => v.chunk.name === 'caller')!;
+    const use = r.verdicts.find(v => v.chunk.name === 'use')!;
+    expect([...caller.chunk.calls]).toEqual([local.chunk.key]);
+    expect([...use.chunk.calls]).toEqual([exported.chunk.key]);
+    expect(caller.purity).toBe(Purity.PURE);
+    expect(use.purity).toBe(Purity.PURE);
     rmSync(dir, { recursive: true, force: true });
   });
 

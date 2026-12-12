@@ -8,12 +8,13 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { scanProject, renderTechdebtHtml } from "./index";
+import { scanProject } from "./index";
 import { loadEffectOverrides, type EffectTables } from "./lang/effectOverride";
 import { riskOfChange, gateExit } from "./core/risk";
 import { graphMetrics, reverseDepCounts } from "./core/topology";
 import { bridgesOf, dependencySkeleton } from "./core/skeleton";
-import { stateCouplingOf, type StateCouplingEntry } from "./core/state";
+import { unknownReasons } from './core/unknownReasons';
+import { confirmedStateCouplingOf, stateCouplingOf, type StateCouplingEntry } from "./core/state";
 import { moduleSummary } from "./core/module";
 import { outDepsOf, inDepsOf } from "./core/filedeps";
 import { sourceSnippet } from "./core/snippet";
@@ -63,6 +64,7 @@ import {
 } from "./core/corpus";
 
 interface CliArgs {
+	scip?: string;
 	dir: string;
 	format: "text" | "json";
 	top: number | null;
@@ -197,6 +199,10 @@ function parseArgs(argv: string[]): CliArgs {
 			const val = rest[++i];
 			if (val === undefined) throw new Error("--compare 需要参数 <json>");
 			args.compare = val;
+		 } else if (a === '--scip') {
+			const path=rest[++i];
+			if(!path||path.startsWith('-')||args.scip)throw Error('--scip 需要唯一索引路径');
+			args.scip=resolve(path);
 		} else if (a === "--html") {
 			const val = rest[++i];
 			if (val === undefined) throw new Error("--html 需要参数 <file>");
@@ -229,6 +235,11 @@ function printHelp(): void {
 	console.log(`codeaudit — 跨语言代码纯度审计（传染链分析）
 
 用法: codeaudit scan [目录] [选项]
+  codeaudit study [目录] [--scip index.scip] [--limit 30] [--html file.html] [--json data.json]
+  codeaudit evolution [目录] --html <file.html> [--limit 100]   全文件 Git 热点与共同变化
+  --scip <index.scip>  唯一调用边来源；无有效索引时仅语法分析
+      codeaudit review <目录> --private-source --html <file> [--limit 30]  私有审查（含源码，勿分享）
+      codeaudit history [目录] --html <file> [--limit 30]  离线项目体检与 Git 第一父链回放
 
 选项:
   --format text|json   输出格式（默认 text）
@@ -551,6 +562,35 @@ function capStateCoupling(
 }
 async function main(): Promise<void> {
 	const startedAt = Date.now();
+	if(process.argv[2]==='study'){
+  const {runStudy}=await import('./lab/command.js');
+  return runStudy(process.argv.slice(3));
+ }
+ if(process.argv[2]==='evolution'){
+  const args=process.argv.slice(3),dir=resolve(args[0]&&!args[0].startsWith('-')?args.shift()!:'.');
+  let limit=100,out='';
+  while(args.length){
+   const flag=args.shift(),value=args.shift();
+   if(flag==='--limit'&&value&&/^\d+$/.test(value))limit=Number(value);
+   else if(flag==='--html'&&value&&/\.html?$/i.test(value))out=value;
+   else throw Error('用法: evolution [目录] --html <file.html> [--limit 100]');
+  }
+  if(!out)throw Error('evolution 需要 --html <file.html>');
+  const {evolution,readWindow}=await import('./history/evolution.js');
+  const {renderEvolution}=await import('./history/evolutionView.js');
+  const {writeDashboard}=await import('./history/dashboard.js');
+  const model=evolution(readWindow(dir,limit));
+  writeDashboard(out,renderEvolution(model));
+  console.log(model.commits.length+' 次提交对比 · '+model.files.length+' 个路径 · '+model.pairs.length+' 个文件对 · 排除批量配对 '+model.bulk+' 次');return;
+ }
+ if (process.argv[2] === 'review') {
+		const { runReview } = await import('./history/dashboard.js');
+		return runReview(process.argv.slice(3));
+	}
+	if (process.argv[2] === 'history') {
+		const { runHistory } = await import('./history/dashboard.js');
+		return runHistory(process.argv.slice(3));
+	}
 	const args = parseArgs(process.argv);
 	let root = resolve(args.dir);
 	cliRoot = root;
@@ -608,6 +648,7 @@ async function main(): Promise<void> {
 	if (args.recheck) {
 		// 重算模式：加载 --json 输出，跳过扫描/缓存/标注注入（verdicts 已含最终判定）——
 		// 改工具视图逻辑后对旧数据秒级重算（iter54-r3；会话实证 10-20min 重扫 + 手写脚本）
+		if(args.scip)throw Error('--scip 仅适用于 scan；recheck 不能重新绑定旧快照');
 		report = loadReport(args.recheck);
 		root = report.root; // 视图用 root（HTML title/--changed 相对解析）对齐 JSON 内的扫描根
 		console.error(
@@ -616,15 +657,31 @@ async function main(): Promise<void> {
 	} else {
 		// 开始信号 + 缓存状态（会话实证：agent 无法区分重扫是增量还是全量——缓存命中数从未输出，
 		// 误判"无缓存 → 全量 10min"干等；scanProject 内部已统计 cachedFiles 但从未暴露到 CLI）
-		console.error(`扫描开始（${args.noCache ? "缓存禁用" : "增量缓存"}）…`);
+		console.error(`扫描开始（${args.noCache || args.scip ? "缓存禁用" : "增量缓存"}）…`);
 		report = await scanProject(root, {
-			useCache: !args.noCache,
+			scip: args.scip,
+			useCache: !args.noCache && !args.scip,
 			cacheDir: resolve(root, ".codeaudit"),
 			annotations,
 			effectOverrides,
 		});
 	}
 	const s = report.stats;
+	const syntaxOnly=s.semantic?.mode==='syntax';
+	if(s.semantic){
+		const m=s.semantic;
+		console.error('[语义] '+m.mode+' · 核验文档 '+m.matched+'/'+m.documents+' · 文档内调用绑定 '+m.bound+'/'+(m.verifiedCalls??m.calls)+' · 全部语法调用 '+m.calls);
+		for(const warning of m.warnings)console.error('codeaudit: '+warning);
+	}
+	if(syntaxOnly){
+		if(args.changed){
+   console.error('回归风险不可评估：无可用 SCIP 调用图');
+   if(args.gate)process.exitCode=1;
+   args.changed=null;
+  }
+  if(args.topology||args.modules||args.deps||args.dead||args.testCoverage)console.error('拓扑、依赖、死代码与测试可达性不可用（仅语法）');
+		args.modules=false;args.deps=null;
+	}
 	if (!args.recheck) {
 		console.error(
 			`扫描完成: ${s.files} 文件 / ${s.chunks} chunks / 缓存命中 ${s.cachedFiles} / 跳过 ${s.skippedFiles} / 解析错误 ${s.parseErrors} / ${((Date.now() - startedAt) / 1000).toFixed(0)}s`,
@@ -775,13 +832,12 @@ async function main(): Promise<void> {
 	// 通用任意项目；独立于 format，不影响 text/json 主输出）
 	if (args.html) {
 		try {
-			const html = renderTechdebtHtml(report.verdicts, report.stats, {
-				title: `codeaudit 技术债报告 — ${root}`,
-				scannedAt: report.stats.scannedAt,
-				version: VERSION,
-				cachedFiles: report.stats.cachedFiles,
-			});
-			writeFileSync(args.html, html);
+			const { dashboard, writeDashboard } = await import('./history/dashboard.js');
+			const html = dashboard([{
+				sha: args.recheck ? '重载快照' : '本地扫描', date: report.stats.scannedAt || '',
+				subject: '单次静态分析 · 使用 history 命令对比 Git 提交', files: [], report,
+			}], report.root || root);
+			writeDashboard(args.html, html);
 			console.error(
 				`HTML -> ${args.html}（${(html.length / 1024).toFixed(0)} KB）`,
 			);
@@ -822,7 +878,7 @@ async function main(): Promise<void> {
 				: report;
 		// --topology：json 顶层加拓扑字段（additive，现有 schema 消费者不受影响；迭代14 视角 3）
 		const payload = args.topology
-			? { ...out, topology: graphMetrics(report.verdicts) }
+			? { ...out, topology: syntaxOnly ? null : graphMetrics(report.verdicts) }
 			: out;
 		// --sources：json 顶层加效应源字段（R2-1：与 topology 同款 additive；否则 json 模式静默忽略）
 		// 迭代17 视角 1 修正：direct.size>0 守卫——chain=0 IMPURE 含悲观未知源（direct=[]，如 Extractor.visit
@@ -861,6 +917,7 @@ async function main(): Promise<void> {
 		const payload3 = args.state
 			? {
 					...payload2,
+					scopedStateCoupling: capStateCoupling(confirmedStateCouplingOf(report.verdicts), Math.min(args.top ?? 50, 500)),
 					stateCoupling: capStateCoupling(
 						stateCouplingOf(report.verdicts),
 						Math.min(args.top ?? 50, 500),
@@ -874,6 +931,8 @@ async function main(): Promise<void> {
 		const gov: Record<string, unknown> | null =
 			args.dups || args.testCoverage || args.dead ? {} : null;
 		if (gov) {
+   if(syntaxOnly && args.dead)gov.dead=null;
+   if(syntaxOnly && args.testCoverage)gov.testCoverage=null;
 			// --first-party：治理视图仅看第一方（InitDeity 实测 top 被 UniRx/API.g.cs 主导——
 			// 第三方重复/死代码噪音淹没第一方治理价值；过滤后才是治理清单）
 			const gv = args.firstParty
@@ -883,16 +942,17 @@ async function main(): Promise<void> {
 				const g = duplicateGroups(gv);
 				gov.dups = { total: g.length, groups: g.slice(0, topN) };
 			}
-			if (args.testCoverage) {
+			if (args.testCoverage && !syntaxOnly) {
 				const tc = testCoverage(gv);
 				gov.testCoverage = {
 					production: tc.production,
 					covered: tc.covered,
-					coverage: Number(tc.coverage.toFixed(4)),
+					status: tc.status,
+					coverage: tc.status === 'no-tests' || !tc.production ? null : Number(tc.coverage.toFixed(4)),
 					uncovered: tc.uncovered.slice(0, topN),
 				};
 			}
-			if (args.dead) {
+			if (args.dead && !syntaxOnly) {
 				const d = deadChunks(gv);
 				gov.dead = { total: d.length, chunks: d.slice(0, topN) };
 			}
@@ -921,9 +981,10 @@ async function main(): Promise<void> {
 		const s = report.stats;
 		// 迭代44-r4 权重调整：核心汇总先行（STATS），视图其次，明细清单最后
 		console.log(
-			`STATS: pure ${s.pure}, impure ${s.impure}, unknown ${s.unknown}`,
+			`STATS: pure ${s.pure}, impure ${s.impure}, unknown ${s.unknown}${syntaxOnly?'（仅局部效应，未分析跨符号传播）':''}`,
 		);
-		if (args.topology) {
+		if(args.topology&&syntaxOnly)console.log('拓扑：不可用（仅语法）');
+		if (args.topology && !syntaxOnly) {
 			// 拓扑摘要（--topology text 模式；迭代14 视角 3）+ 可解释性解读（迭代15）+ 可规约性/骨架（迭代46）
 			const t = graphMetrics(report.verdicts);
 			const brTopo = bridgesOf(report.verdicts);
@@ -1011,9 +1072,10 @@ async function main(): Promise<void> {
 		}
 		if (args.state) {
 			// 状态耦合图（迭代23 D-127）：写方按读者数降序，top 15——架构热点"谁写、谁读、哪个写方扩散面最大"
-			const couplings = stateCouplingOf(report.verdicts);
+			const couplings = confirmedStateCouplingOf(report.verdicts);
+			console.log('同名读写候选 '+stateCouplingOf(report.verdicts).length+'，作用域可核对 '+couplings.length);
 			if (couplings.length === 0) {
-				console.log(`\n状态耦合：无（无项目内写方或读者）`);
+				console.log(`\n状态耦合：未找到可在同一作用域核对的写方与读者`);
 			} else {
 				// 读者 chunk key → file:line（示例路径展示用）
 				const locByKey = new Map(
@@ -1091,17 +1153,18 @@ async function main(): Promise<void> {
 						console.log(`      ↳ ${s.file}:${s.line}`);
 			}
 		}
-		if (args.testCoverage) {
+		if (args.testCoverage && !syntaxOnly) {
 			const tc = testCoverage(gv);
 			console.log(
-				`\n测试盲区：${tc.covered}/${tc.production} 生产 chunk 被 Tests/ 引用（覆盖 ${(tc.coverage * 100).toFixed(1)}%；未覆盖 ${tc.uncovered.length}；top ${args.top ?? 15}${args.firstParty ? "，第一方" : ""}）：`,
+				tc.status==='no-tests' ? '测试分析不可用：未识别测试入口' : !tc.production ? '测试分析不可用：无生产符号' :
+				`\n测试盲区：${tc.status==='partial'?'调用图不完整 · ':''}${tc.covered}/${tc.production} 生产 chunk 被 Tests/ 引用（覆盖 ${(tc.coverage * 100).toFixed(1)}%；未覆盖 ${tc.uncovered.length}；top ${args.top ?? 15}${args.firstParty ? "，第一方" : ""}）：`,
 			);
 			for (const u of tc.uncovered.slice(0, args.top ?? 15))
 				console.log(
 					`  调用者=${String(u.callers).padStart(4)}  ${u.name.padEnd(40)} ${u.file}:${u.line}`,
 				);
 		}
-		if (args.dead) {
+		if (args.dead && !syntaxOnly) {
 			const dead = deadChunks(gv);
 			const high = dead.filter((d) => d.confidence === "high").length;
 			console.log(
@@ -1191,7 +1254,7 @@ async function main(): Promise<void> {
 		}
 		console.log(
 			`codeaudit ${VERSION} — ${s.chunks} chunks, ${s.files} files, ` +
-				`unknown-rate ${(s.unknownRate * 100).toFixed(1)}%, cycles ${s.cycles}` +
+				`unknown-rate ${(s.unknownRate * 100).toFixed(1)}%, cycles ${syntaxOnly?'N/A':s.cycles}` +
 				(s.cachedFiles > 0 ? `, cached ${s.cachedFiles}` : "") +
 				(s.parseErrors > 0 ? `, parse-errors ${s.parseErrors}` : ""),
 		);
@@ -1214,7 +1277,7 @@ async function main(): Promise<void> {
 			(sum, v) => sum + v.chunk.unknownSites,
 			0,
 		);
-		if (totalSites > 0) {
+		if (!s.semantic && totalSites > 0) {
 			console.log(
 				`  图完整度：${(100 * (1 - missSites / totalSites)).toFixed(1)}% 调用点已解析（${missSites} 未知站点）`,
 			);
@@ -1264,7 +1327,7 @@ async function main(): Promise<void> {
 				const r = rev.get(v.chunk.key) ?? 0;
 				console.log(
 					`  chain=${fmtChain(v)}  ${fmtEffects(v).padEnd(10)} ` +
-						`callers=${String(inDeg.get(v.chunk.key) ?? 0).padStart(3)}` +
+						(syntaxOnly?'callers=N/A':`callers=${String(inDeg.get(v.chunk.key) ?? 0).padStart(3)}`) +
 						(r > 0 ? `  rev=${r}` : "") + // 迭代55：逆向依赖边（与主方向相反的路径）治理优先
 						`  ${v.chunk.name.padEnd(28)} ${v.chunk.file}:${v.chunk.line}`,
 				);
@@ -1327,6 +1390,7 @@ async function main(): Promise<void> {
 					influence: budget.influence.get(v.chunk.key) ?? 0,
 					unknownSites: v.chunk.unknownSites,
 					calls: v.chunk.unknownCalls,
+					unknownReasons: unknownReasons(v.chunk),
 					shape: sp.shape,
 					prior: sp.prior ? { pPure: sp.prior.pPure, n: sp.prior.n } : null,
 					batchable: sp.batchable,

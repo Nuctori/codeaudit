@@ -116,6 +116,7 @@ describe("testCoverage（测试盲区）", () => {
 		const verdicts = [
 			v("src/a::h", "S1", "src/A.cs", "a", ["src/x::h"]),
 			v("src/b::h", "S2", "src/B.cs", "b", ["src/x::h"]),
+			v("Tests/t::h", "T1", "Tests/T.cs", "test"), // 有测试入口时才计算未触达列表
 			v("src/x::h", "S3", "src/X.cs", "x"),
 			v("src/y::h", "S4", "src/Y.cs", "y"),
 		];
@@ -164,7 +165,7 @@ describe("deadChunks（疑似死代码）", () => {
 		expect(dead[0]!.file).toBe("src/A.cs");
 	});
 
-	it("public（首字母大写）标 suspected，其余 high", () => {
+	it("零入边无可见性证明时，大小写均只标 suspected", () => {
 		const verdicts = [
 			v("src/a::h", "S1", "src/A.cs", "PublicMethod"),
 			v("src/b::h", "S2", "src/B.cs", "privateMethod"),
@@ -174,7 +175,7 @@ describe("deadChunks（疑似死代码）", () => {
 			"suspected",
 		);
 		expect(dead.find((d) => d.name === "privateMethod")!.confidence).toBe(
-			"high",
+			"suspected",
 		);
 	});
 
@@ -198,7 +199,7 @@ describe("deadChunks（疑似死代码）", () => {
 		expect(dead.find((d) => d.file.endsWith(".py"))!.confidence).toBe(
 			"suspected",
 		);
-		expect(dead.find((d) => d.file.endsWith(".cs"))!.confidence).toBe("high");
+		expect(dead.find((d) => d.file.endsWith(".cs"))!.confidence).toBe("suspected");
 	});
 
 	it("纯测试仓库 coverage=0（reviewer Low-5：空生产集不报 100% 误导）", () => {

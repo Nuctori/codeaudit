@@ -16,7 +16,8 @@ import {
 	validateEffectOverride,
 } from "../lang/effectOverride";
 import { Extractor } from "../lang/extractor";
-import { link } from "./link";
+import { syntaxChunks } from './syntax';
+import { bindings } from '../scip/bindings';
 import { analyze } from "../core/analyze";
 import { compareCodepoints } from "../core/determinism";
 import {
@@ -55,6 +56,7 @@ const SKIP_DIRS = new Set([
 ]);
 
 export interface ScanOptions {
+	readonly scip?: string;
 	readonly root: string;
 	readonly cacheDir?: string | undefined;
 	readonly useCache?: boolean;
@@ -71,7 +73,7 @@ export interface ScanOptions {
 	>;
 }
 
-const CACHE_VERSION = 6; // v6：stateWrites 布尔→数组 + stateReads 新增（旧 v5 缓存拒 → 全量重扫） // v5：schema 通道；提取行为变更走自动指纹（computeFingerprint），不再手动 bump
+const CACHE_VERSION = 11; // Modern C# grammar retry. // UTF-16 syntax ranges. // v7: lexical bindings and import metadata. // v6：stateWrites 布尔→数组 + stateReads 新增（旧 v5 缓存拒 → 全量重扫） // v5：schema 通道；提取行为变更走自动指纹（computeFingerprint），不再手动 bump
 
 /** 目录递归深度上限（8000 层目录会栈溢出；超限跳过）。 */
 const MAX_DEPTH = 512;
@@ -184,8 +186,13 @@ function validFacts(f: RawFileFacts | undefined): f is RawFileFacts {
 		if (!i || typeof i.local !== "string" || typeof i.module !== "string")
 			return false;
 	}
+	const validRange = (r: unknown) => r===undefined || Array.isArray(r)&&r.length===4&&r.every(n=>Number.isSafeInteger(n)&&n>=0);
 	for (const c of f.chunks) {
+		if (!validRange(c.nameRange)) return false;
+		if (c.declared !== undefined && (!Array.isArray(c.declared) || c.declared.some(s=>typeof s!=='string'))) return false;
+		if (![c.params,c.stateReads,c.stateWrites].every(a=>Array.isArray(a)&&a.every(s=>typeof s==='string'))) return false;
 		for (const call of c.calls) {
+			if (!validRange(call?.callRange)) return false;
 			if (
 				!call ||
 				typeof call.attr !== "string" ||
@@ -271,6 +278,7 @@ export async function scan(opts: ScanOptions): Promise<ScanReport> {
 
 	const extractors = new Map<string, Extractor>();
 	const facts: RawFileFacts[] = [];
+	const sources = new Map<string,string>();
 	const parseErrFiles = new Map<string, number>(); // 文件 → 最小 ERROR 行号（迭代55：行粒度降级）
 
 	const sortedFiles = [...fileMap.entries()].sort((a, b) =>
@@ -299,10 +307,11 @@ export async function scan(opts: ScanOptions): Promise<ScanReport> {
 			.update(source, "utf8")
 			.digest("hex");
 
+		if(opts.scip)sources.set(file,source);
 		const hit = cache.files[file];
 		// 缓存命中需内容 + 字段级结构双重校验（投毒防护：facts 形状必须完整）
 		if (
-			opts.useCache &&
+			opts.useCache && !opts.scip &&
 			hit &&
 			hit.contentHash === contentHash &&
 			validFacts(hit.facts) &&
@@ -375,7 +384,7 @@ export async function scan(opts: ScanOptions): Promise<ScanReport> {
 		}
 	}
 
-	// 效应表注入（F16，迭代28）：校验 + link 前合并克隆——link.ts 一个字节不改（link 消费 ReadonlyMap）。
+	// 直接效应表注入；不影响 SCIP 的定义身份。
 	// 提取/缓存/指纹不受影响（合并只发生在 link 前；链接侧表不缓存每次扫描重跑）。
 	const packsByName = new Map(opts.packs.map((p) => [p.name, p]));
 	if (opts.effectOverrides) {
@@ -394,7 +403,9 @@ export async function scan(opts: ScanOptions): Promise<ScanReport> {
 			}
 		}
 	}
-	const { chunks, effectTableUsage } = link(facts, packsByName);
+	const {semantic,bind} = await bindings(opts.scip,facts,sources);
+	const { chunks, effectTableUsage } = syntaxChunks(facts, packsByName, bind);
+	if(semantic.mode==='scip' && semantic.bound < semantic.calls) semantic.warnings.push('仅展示有精确 SCIP 证据的调用，不代表完整运行时调用图。');
 	// H1：parseError 文件（hasError 或 extract 异常）chunk 内容不可信——tree-sitter 错误恢复可能吞掉
 	// 真实调用（未闭合字符串把后续 import/调用吸进字符串节点）→ 降级 UNKNOWN（"?" 经 eff 集传导给调用者）
 	// 迭代55：行粒度降级——流解析器错误恢复只影响 ERROR 节点之后的解析；ERROR 之前的 chunk 解析可靠，
@@ -537,7 +548,7 @@ export async function scan(opts: ScanOptions): Promise<ScanReport> {
 		mode: "audit",
 		verdicts: verdicts2,
 		stats: {
-			files: facts.length,
+			semantic, files: facts.length,
 			skippedFiles,
 			parseErrors: facts.filter((f) => f.parseError).length,
 			chunks: verdicts2.length,
@@ -548,7 +559,7 @@ export async function scan(opts: ScanOptions): Promise<ScanReport> {
 			annotationUnmatched,
 			effectTableUsage,
 			unknownRate: verdicts2.length === 0 ? 0 : uncertain / verdicts2.length,
-			cycles: cycleCount,
+			cycles: semantic.mode==='syntax'?null:cycleCount,
 			cachedFiles,
 			staleEdges,
 			scannedAt,
