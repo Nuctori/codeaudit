@@ -22,7 +22,16 @@ export async function verifyReport(page, url) {
         if (q('atlas').dataset.ready !== 'true') throw Error('Atlas failed to initialize');
         for (const id of ['depMode', 'mapMode']) {
           q(id).click();
-          if (!q('atlasArt').querySelector('[data-module]')) throw Error('Missing architecture: ' + id);
+          const node = q('atlasArt').querySelector('[data-module]');
+          if (!node) throw Error('Missing architecture: ' + id);
+          if (q('hintMode')) {
+            q('hintMode').click();
+            node.dispatchEvent(new MouseEvent('click', {bubbles:true, cancelable:true}));
+            if (q('meaning').hidden || !q('meaning').innerText.includes('个文件') || !node.isConnected)
+              throw Error('Point-to-read mode lost selection: ' + id);
+            document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape'}));
+            if (!q('meaning').hidden || q('hintMode').getAttribute('aria-pressed') !== 'false') throw Error('Explanation did not close');
+          }
         }
         q('toDesk').click();
       }
@@ -38,6 +47,14 @@ export async function verifyReport(page, url) {
           group.value = String(i);
           group.dispatchEvent(new Event('change'));
           checked++;
+          if (q('hintMode')) {
+            const help = q('note').querySelector('.why');
+            if (!help) throw Error('Missing explanation: ' + group.options[i].text);
+            help.click();
+            if (q('meaning').hidden || !q('meaning').querySelector('p')?.textContent || q('meaning').innerText.includes('undefined'))
+              throw Error('Empty explanation: ' + group.options[i].text);
+            help.click();
+          }
           check();
           if (tab.textContent === '程序流' && i >= 2) {
             extra.push([group.options[i].text, q('count').innerText]);

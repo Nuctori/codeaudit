@@ -20,7 +20,7 @@ document.addEventListener('keydown',e=>{
   e.preventDefault();drawer(false);$('query').focus();$('query').select();
  }
 });
-function metrics(rows){const box=el(proof,'div',null,'facts');for(const [label,n] of rows){const cell=el(box,'div');el(cell,'small',label);el(cell,'strong',fmt(n))}}
+function metrics(rows){const box=el(proof,'div',null,'facts');for(const [label,n] of rows){const cell=el(box,'div');el(cell,'small',label);el(cell,'strong',fmt(n));explain.attach(cell,metricHint(label,n),true)}}
 function track(parent,n,total,cls=''){
  const rail=el(parent,'span',null,'track'),fill=el(rail,'i',null,cls);
  fill.style.width=(n!=null&&total>0?Math.min(100,100*n/total):0)+'%';
@@ -34,12 +34,13 @@ function overview(){
   const row=button(panel,'',()=>jump(t,g));row.className='barRow';el(row,'span',label);track(row,n,total,cls);
   const counts=n==null?'—':ratio(n,total);el(row,'small',counts);el(row,'b',n!=null&&total?Number(100*n/total).toFixed(1)+'%':'—');
   row.title=label+' · '+counts;row.setAttribute('aria-label',row.title);
+  explain.attach(row,[label+' · '+counts,concept[label],n!=null&&total?'每 100 个符合这一行条件的对象，约有 '+(100*n/total).toFixed(1)+' 个被分析到。这不是准确率。':'目前没有可用的分母或没有启用这项分析。']);
  }
  if(d.commits.length){
   const area=el($('plot'),'div',null,'timeline'),head=el(area,'div',null,'legend');el(head,'strong','提交窗口 · 变更路径数');button(head,'查看全部 '+d.commits.length+' 次对比 →',()=>jump(5));
   const ticks=el(area,'div',null,'ticks');
   const peak=d.commits.reduce((max,c)=>Math.max(max,c.count),0),scale=Math.max(1,peak);
-  for(const c of d.commits){const bar=button(ticks,'',()=>jump(5,0,c.sha));bar.title=c.date.slice(0,10)+' · '+c.count+' 条路径 · '+c.sha.slice(0,8);bar.setAttribute('aria-label',bar.title);bar.style.height=Math.max(3,100*c.count/scale)+'%'}
+  for(const c of d.commits){const bar=button(ticks,'',()=>jump(5,0,c.sha));bar.title=c.date.slice(0,10)+' · '+c.count+' 条路径 · '+c.sha.slice(0,8);bar.setAttribute('aria-label',bar.title);explain.attach(bar,[bar.title,'这次提交与上一个主线版本相比，涉及 '+fmt(c.count)+' 条路径。','柱高按窗口内最多的 '+fmt(peak)+' 条路径缩放，不是代码行数。']);bar.style.height=Math.max(3,100*c.count/scale)+'%'}
   const axis=el(area,'div',null,'legend');el(axis,'span',d.commits[0].date.slice(0,10));el(axis,'span','最高 '+fmt(peak)+' 条路径');el(axis,'span',d.commits.at(-1).date.slice(0,10));
  }
 }
@@ -50,11 +51,11 @@ function overviewDetail(){
  const groups=d.origins.groups.slice().sort((a,b)=>b.files-a.files),total=groups.reduce((a,b)=>a+b.files,0);
  for(const x of groups){
   const row=button(proof,'',()=>jump(3,0,'',{origin:x.origin,selected:0}));row.className='sourceRow';
-  el(row,'span',labels[x.origin]);track(row,x.files,total,'blue');el(row,'span',fmt(x.files));
+  el(row,'span',labels[x.origin]);track(row,x.files,total,'blue');el(row,'span',fmt(x.files));explain.attach(row,[labels[x.origin]+' · '+fmt(x.files)+' 条路径','占全部 '+fmt(total)+' 条路径的 '+(total?pct(x.files/total):'—')+'。包含历史记录中已删除的路径。','来源由路径或文件头推断，不是人工确认。']);
  }
  el(proof,'p','包含历史路径。选择来源可查看对应热点。','muted');
  if(d.conditional?.files.length)el(proof,'p',d.conditional.files.length+' 个文件按指定编译配置恢复，不代表所有分支。','hint');
- if(d.project?.diagnostics)button(proof,'编译诊断涉及 '+fmt(d.project.diagnostics.filesWithErrors)+' 个文件 →',()=>jump(6,6));
+ if(d.project?.diagnostics)explain.attach(button(proof,'编译诊断涉及 '+fmt(d.project.diagnostics.filesWithErrors)+' 个文件 →',()=>jump(6,6)),['为什么语法通过还有编译诊断？','能读懂代码结构，不代表能找到所有依赖。缺失引用或编译条件也会产生诊断。','点开查看具体诊断代码和未能判定的调用。']);
  more('快照与索引信息',s);
 }
 function pathDetail(h){

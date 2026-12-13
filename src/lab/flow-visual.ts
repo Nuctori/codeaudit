@@ -88,7 +88,8 @@ function flowDiagram(parent,blocks,edges,onPick){
    const pick=()=>{onPick(id);highlight(id);if(!g.isConnected)nodes.get(id)?.g.focus({preventScroll:true})};
    g.addEventListener('click',pick);
    g.addEventListener('keydown',ev=>{if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();pick()}});
-   nodes.set(id,{g,rect,b,p});
+   explain.attach(g,()=>[kind+' · '+caption,'有 '+(into.get(id)?.length||0)+' 条边进入，'+(out.get(id)?.length||0)+' 条边离开。'+(b.reachable===false?'在当前模型里，从入口走不到这里。':isBranch(b)?'这里可能根据条件走不同的路。':'一个块把连续执行的操作放在一起。'),'蓝线进入，绿线离开。箭头表示可能的执行方向，不是运行轨迹。']);
+    nodes.set(id,{g,rect,b,p});
   }
  }
  let anchor;

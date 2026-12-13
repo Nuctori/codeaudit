@@ -1,3 +1,4 @@
+import {explainClient} from './explain';
 import {atlas} from './atlas';
 import {dashboard} from './dashboard';
 import {flowVisual} from './flow-visual';
@@ -26,17 +27,19 @@ originFilter.onchange=()=>{page=0;render()};
 const person=x=>x?.name||x?.path||x?.file||'—';
 let tab=0,group=0,page=0;const N=12;
 $('scope').textContent=(s.mode==='scip'?'SCIP · 已核验文档 '+ratio(s.matched,s.documents):'语法模式 · 无调用图')+'　/　'+d.schema;
+${explainClient}
 function jump(t,g=0,q='',state={}){
  if(state.tab==null)remember();drawer(false);tab=t;group=g;page=state.page??0;originFilter.value=state.origin||'';$('query').value=q;$('group').replaceChildren();groups[t].forEach((a,i)=>{const o=el($('group'),'option',a);o.value=i});$('group').value=g;$('group').hidden=groups[t].length<2;render(state.selected??0,state.key,state);ready=true;
  if(state.tab==null&&scrollY>100)scrollTo(0,0);
 }
 views.forEach((name,i)=>button($('tabs'),name,()=>jump(i)).setAttribute('role','tab'));
 for(const [name,value,t,g] of [['扫描文件',s.scanned,1,0],['语法符号',d.symbols.length,2,1],['程序流声明',d.flow.functions.length,2,0],['调用点绑定',s.mode==='scip'?s.bound:null,1,3],['提交对比',s.history==='observed'?d.commits.length:null,5,0],['文件同改组',d.commits.length?d.pairs.length:null,3,2]]){
- const card=button($('stats'),name,()=>jump(t,g));card.className='stat';card.dataset.tab=t;card.dataset.group=g;el(card,'strong',fmt(value));
+ const card=button($('stats'),name,()=>jump(t,g));card.className='stat';card.dataset.tab=t;card.dataset.group=g;el(card,'strong',fmt(value));explain.attach(card,metricHint(name,value));
 }
 function steps(ids){if(!ids?.length)return;el(proof,'h3','首父链证据');for(const i of [...ids].reverse()){const c=d.commits[i];if(c)el(proof,'article',c.date.slice(0,10)+' · '+c.sha+' · '+c.count+' 个路径')}}
 function openPath(path){const h=byPath.get(path);if(h)pathDetail(h);el(proof,'h3','关联证据');button(proof,'查看符号',()=>jump(2,1,path));button(proof,'调用点',()=>jump(1,3,path));button(proof,'关联文件',()=>jump(3,2,path));if(h)more('文件摘要',h);const row=d.evolution.files.find(f=>f.path===path);steps(row?.evidence)}
-const native=d.project?.native;
+explain.attach($('scope'),['这份报告依据什么？',s.mode==='scip'?'SCIP 是记录代码位置和声明对应关系的索引。已核验 '+fmt(s.matched)+' 份文档，索引共 '+fmt(s.documents)+' 份。':'当前只有语法信息，无法确认谁调用谁。','核验文档不等于所有调用都能找到目标。'],true);
+ const native=d.project?.native;
 ${dashboard}
 ${flowVisual}
 function flow(decl,index=0){
@@ -158,7 +161,7 @@ function render(index=0,key,state={}){
  $('top').dataset.tab=tab;$('kind').textContent=groups[tab][group];
  for(const b of $('stats').children)b.dataset.current=String(+b.dataset.tab===tab&&+b.dataset.group===group);
  Array.from($('tabs').children).forEach((b,i)=>b.setAttribute('aria-selected',String(tab===i)));
- $('title').textContent=titles[tab];$('note').textContent=notes[tab];$('plot').replaceChildren();proof.replaceChildren();const q=$('query').value.trim().toLowerCase();
+ explain.hide();$('title').textContent=titles[tab];$('note').textContent=notes[tab];$('plot').replaceChildren();proof.replaceChildren();const q=$('query').value.trim().toLowerCase();
  const canFilter=(tab===1&&[0,2,3,6].includes(group))||tab===2||tab===3||tab===4||tab===6&&[1,2,3,5].includes(group);
  originFilter.hidden=!canFilter;
  const o=originFilter.value;
@@ -171,11 +174,12 @@ function render(index=0,key,state={}){
  if(tab===3&&(group===2||group===3))$('note').textContent='至少同改两次。即使两个文件均已核验，未观察到直接边也不代表没有间接依赖。';
  if(tab===3&&group===4)$('note').textContent='有修改记录，但没有可测量函数复杂度。可能是资源、已删除路径、语法错误或无函数体，不能计为零。';
  if(o&&canFilter)$('note').textContent+=' 来源按文件路径或头部推断。调用及同改按起点或 A 端筛选；架构度数仍基于原图。';
+ explain.help($('note'),[groups[tab][group],lessons[tab][group],'— 表示缺少可用数据，不等于零。'],groups[tab][group]);
  const list=$('list');list.replaceChildren();$('back').disabled=!page;$('next').disabled=(page+1)*N>=rows.length;
  $('count').textContent=rows.length?'第 '+(page+1)+' / '+Math.ceil(rows.length/N)+' 页　'+fmt(rows.length)+' 项':'没有符合条件的证据';
  if(!rows.length){el(list,'p',q?'请调整筛选条件。':'本窗口没有可展示的记录，不能据此推断没有问题。','hint');button(proof,'查看证据边界',()=>jump(6,0));return}
  for(const x of rows.slice(page*N,page*N+N)){
-  const [t,v]=describe(x);const b=button(list,t,()=>{selected=Array.from(list.children).indexOf(b);drawer(true);for(const a of list.children)a.setAttribute('aria-pressed',String(a===b));inspect(x)});el(b,'span',v);
+  const [t,v]=describe(x);const b=button(list,t,()=>{selected=Array.from(list.children).indexOf(b);drawer(true);for(const a of list.children)a.setAttribute('aria-pressed',String(a===b));inspect(x)});el(b,'span',v);const t0=tab,g0=group;explain.attach(b,()=>rowHint(t0,g0,x,t,v));
  }
  selected=Math.min(index,list.children.length-1);
  list.children[selected].setAttribute('aria-pressed','true');inspect(rows[page*N+selected]);

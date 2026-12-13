@@ -71,6 +71,15 @@ export const atlas=String.raw`
  function fit(text,w,size){let sum=0,res='';for(const c of text){sum+=c.charCodeAt(0)>255?size:.59*size;if(sum>w-10)return res+'…';res+=c}return res}
  function select(g){picked=g;link=null;paint();if(innerWidth<981)detail.scrollIntoView({block:'start'})}
  function openLink(p){link=p;picked=picked===p.b?p.b:p.a;paint();if(innerWidth<981)detail.scrollIntoView({block:'start'})}
+ function moduleNote(g){
+  const share=(100*g.files.length/scope.files.length).toFixed(1);
+  const size='当前 '+fmt(scope.files.length)+' 个文件中，这里有 '+fmt(g.files.length)+' 个，占 '+share+'%。';
+  const volume=indexed?' 其他组有 '+fmt(g.incoming)+' 处调用这里，这里有 '+fmt(g.outgoing)+' 处调用其他组。':' 没有可核验的调用索引，不能判断依赖。';
+  return [g.name,size+volume,g.bundle?'为方便阅读合并显示，展开后再判断具体依赖。':mode==='map'?'面积表示文件数，不代表代码行数或工作量。':'调入和调出只统计当前范围内的跨组调用，不计组内调用。'];
+ }
+ function linkNote(p){
+  return [p.a.label+' → '+p.b.label,p.a.label+' 的代码中，有 '+fmt(p.sites.length)+' 个位置调用 '+p.b.label+'。'+(p.reverse?'反过来也有 '+fmt(p.reverse.sites.length)+' 处。':'当前没有看到反方向的直接调用。'),'这是源码位置数，不是运行次数。改动 '+p.b.label+' 的接口时，可以先检查这些位置。'];
+ }
  function interactive(n,caption,action){n.setAttribute('role','button');n.setAttribute('tabindex',0);n.setAttribute('aria-label',caption);svg(n,'title',{},caption);n.onclick=action;n.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();action()}}}
  function active(g){return !picked||picked===g||pairs.some(p=>p.a===g&&p.b===picked||p.b===g&&p.a===picked)}
  function flowMap(){
@@ -102,13 +111,13 @@ export const atlas=String.raw`
    if(!dir){const lane=ax+side*(19+i%4*4);path='M '+ax+' '+ay+' H '+lane+' V '+by+' H '+bx}
    else if(Math.abs(b.x-a.x)>340){const lane=longLane++%7,offset=30+lane*6,y=height-8-lane*4;path='M '+ax+' '+ay+' H '+(ax+dir*offset)+' V '+y+' H '+(bx-dir*offset)+' V '+by+' H '+bx}
    else path='M '+ax+' '+ay+' C '+(ax+dir*55)+' '+ay+' '+(bx-dir*55)+' '+by+' '+bx+' '+by;
-   const edge=svg(canvas,'g',{'data-link':i});interactive(edge,p.a.name+' → '+p.b.name+' · '+p.sites.length+' 处调用',()=>openLink(p));
+   const edge=svg(canvas,'g',{'data-link':i});interactive(edge,p.a.name+' → '+p.b.name+' · '+p.sites.length+' 处调用',()=>openLink(p));explain.attach(edge,()=>linkNote(p));
    svg(edge,'path',{d:path,fill:'none',stroke,'stroke-width':1.25+2.6*Math.sqrt(p.sites.length/(pairs[0]?.sites.length||1)),'marker-end':'url(#arr'+color+')','stroke-linejoin':'round'});
    svg(edge,'path',{d:path,fill:'none',stroke:'transparent','stroke-width':10});
   }
   for(const [g,{x,y}] of pos){
    const n=svg(canvas,'g',{'data-module':g.id,opacity:active(g)?1:.48});interactive(n,g.name+' · '+g.files.length+' 个文件，调用其他模块 '+g.outgoing+' 处，被调用 '+g.incoming+' 处',()=>select(g));
-   const chosen=picked===g;
+   explain.attach(n,()=>moduleNote(g));const chosen=picked===g;
    svg(n,'rect',{x,y,width:238,height:60,rx:9,fill:chosen?'#143f50':'white',stroke:chosen?'#143f50':'#c7d6e3'});
    svg(n,'text',{x:x+12,y:y+24,'font-size':16,'font-weight':650,fill:chosen?'white':'#18364a'},fit(g.label,222,16));
    svg(n,'text',{x:x+12,y:y+45,'font-size':12.5,fill:chosen?'#ccece7':'#526e81'},fmt(g.files.length)+' 文件   ·   调出 '+fmt(g.outgoing)+'   /   调入 '+fmt(g.incoming));
@@ -122,7 +131,7 @@ export const atlas=String.raw`
    if(items.length===1){
     const g=items[0],n=svg(canvas,'g',{'data-module':g.id}),i=g.id%colors.length,chosen=g===picked;
     interactive(n,g.name+' · '+g.files.length+' 个文件',()=>select(g));
-    const pad=Math.min(2,w/8,h/8);svg(n,'rect',{x:x+pad,y:y+pad,width:w-pad*2,height:h-pad*2,rx:Math.min(7,w/5,h/5),fill:chosen?'#123f50':colors[i],opacity:active(g)?1:.5,stroke:chosen?'#123f50':'white'});
+    explain.attach(n,()=>moduleNote(g));const pad=Math.min(2,w/8,h/8);svg(n,'rect',{x:x+pad,y:y+pad,width:w-pad*2,height:h-pad*2,rx:Math.min(7,w/5,h/5),fill:chosen?'#123f50':colors[i],opacity:active(g)?1:.5,stroke:chosen?'#123f50':'white'});
     if(w>44&&h>25){const size=w>140&&h>80?18:12;
      svg(n,'text',{x:x+9,y:y+size+7,'font-size':size,fill:chosen?'white':'#163849','font-weight':680},fit(g.label,w-16,size));
      if(h>55)svg(n,'text',{x:x+9,y:y+size+28,fill:chosen?'#cff4ee':'#38576b','font-size':12},fit(fmt(g.files.length)+' 文件 · '+(100*g.files.length/scope.files.length).toFixed(1)+'%',w-12,12));
@@ -139,7 +148,7 @@ export const atlas=String.raw`
  function desk(t,g,q,state){document.body.classList.remove('atlasMode');jump(t,g,q,state);drawer(true)}
  function pairList(title,rows,other){
   el(detail,'h3',title+' · '+rows.length);
-  for(const p of rows){const row=el(detail,'div',null,'pair');const g=other(p);button(row,g.label,()=>g.id==null?openLink(p):select(g)).title=g.name;button(row,fmt(p.sites.length)+' 处 ›',()=>openLink(p)).title='查看调用位置'}
+  for(const p of rows){const row=el(detail,'div',null,'pair');const g=other(p);button(row,g.label,()=>g.id==null?openLink(p):select(g)).title=g.name;button(row,fmt(p.sites.length)+' 处 ›',()=>openLink(p)).title='查看调用位置';for(const b of row.children)explain.attach(b,()=>linkNote(p))}
  }
  function showDetail(){
   detail.replaceChildren();detail.scrollTop=0;
@@ -172,12 +181,12 @@ export const atlas=String.raw`
   const mutual=pairs.filter(p=>p.reverse&&p.a.id<p.b.id);
   el(detail,'h3','哪些模块互相调用？');
   if(!mutual.length)el(detail,'p','在当前分组中未观察到双向调用。');
-  for(const p of mutual){const row=el(detail,'div',null,'pair');button(row,p.a.label+' ↔ '+p.b.label,()=>select(p.a));button(row,fmt(p.sites.length)+' / '+fmt(p.reverse.sites.length),()=>openLink(p)).title='前者调用后者 / 后者调用前者；点击看正向调用'}
+  for(const p of mutual){const row=el(detail,'div',null,'pair');button(row,p.a.label+' ↔ '+p.b.label,()=>select(p.a));button(row,fmt(p.sites.length)+' / '+fmt(p.reverse.sites.length),()=>openLink(p)).title='前者调用后者 / 后者调用前者；点击看正向调用';for(const b of row.children)explain.attach(b,()=>linkNote(p))}
   if(mutual.length)el(detail,'p','数字依次为正向和反向的调用位置数。模块间双向调用不等于函数递归。');
   pairList('跨模块调用 · 全部方向',pairs,p=>({name:p.a.name+' → '+p.b.name,label:p.a.label+' → '+p.b.label}));
  }
  function paint(){
-  const nav=$('atlasNav'),key=$('atlasKey'),directory=$('atlasDirectory');nav.replaceChildren();key.replaceChildren();directory.replaceChildren();art.replaceChildren();
+  explain.hide();const nav=$('atlasNav'),key=$('atlasKey'),directory=$('atlasDirectory');nav.replaceChildren();key.replaceChildren();directory.replaceChildren();art.replaceChildren();
   modeButton.disabled=!indexed;modeButton.setAttribute('aria-pressed',String(mode==='dep'));mapButton.setAttribute('aria-pressed',String(mode==='map'));
   levels.forEach((g,i)=>{if(i)el(nav,'span','/');const b=button(nav,g.name,()=>{levels.length=i+1;aggregate();paint()});b.disabled=i===levels.length-1});
   if(levels.length>1)button(nav,'↑ 上一级',()=>{levels.pop();aggregate();paint()});
@@ -185,15 +194,19 @@ export const atlas=String.raw`
   const cross=pairs.reduce((sum,p)=>sum+p.sites.length,0),inside=groups.reduce((sum,g)=>sum+g.inside,0);
   $('atlasScope').textContent=fmt(scope.files.length)+' 个文件 · '+groups.length+' 个目录分组'+(indexed?' · '+fmt(inside)+' 处组内调用 · '+fmt(cross)+' 处跨组调用':' · 未提供调用索引');
   $('atlasInfo').textContent=!indexed?'没有可核验的调用关系，先看文件分布。':link?link.a.label+' 调用 '+link.b.label+'，共 '+fmt(link.sites.length)+' 处。':picked?picked.name+'：其他组有 '+fmt(picked.incoming)+' 处调用它，它有 '+fmt(picked.outgoing)+' 处调用其他组。':pairs.length?((pairs[0].a.bundle||pairs[0].b.bundle)?'合并分组之间的调用：':'跨组调用位置最多：')+pairs[0].a.label+' → '+pairs[0].b.label+'，共 '+fmt(pairs[0].sites.length)+' 个调用位置。':'当前分组没有观察到跨组调用，点模块继续展开。';
+  explain.help($('atlasScope'),['组内调用和跨组调用怎么分？',indexed?'两端都在同一组的有 '+fmt(inside)+' 处；两端分属不同组的有 '+fmt(cross)+' 处。合计 '+fmt(inside+cross)+' 处。':'没有索引时只统计文件，不估算调用次数。','下钻后按新的分组重算，仅包含两端都在当前范围内的位置。'],'分组统计');
   if(!groups.length){el(art,'p','快照没有可展示的文件。');detail.replaceChildren();return}
   const caption=mode==='dep'?flowMap():tiles();el(key,'b',caption);
   if(mode==='dep'){
    el(key,'span',picked?'蓝色指向它 · 绿色从它出发':'箭头指向被调用方 · 橙色表示存在反向调用');
    if(!picked&&pairs.length>9)button(key,wide?'只看最密切的 9 条':'显示全部连线',()=>{wide=!wide;paint()});
   }
-  for(const g of groups){const b=button(directory,g.label+' · '+g.files.length,()=>select(g));b.title=g.name;b.setAttribute('aria-pressed',String(g===picked));b.dataset.files=g.files.length}
+  for(const g of groups){const b=button(directory,g.label+' · '+g.files.length,()=>select(g));b.title=g.name;b.setAttribute('aria-pressed',String(g===picked));b.dataset.files=g.files.length;explain.attach(b,()=>moduleNote(g))}
+  explain.help(key,mode==='dep'?['怎么读这张图？','箭头从使用方指向提供方。每个方向画一条线，线粗表示该方向的调用位置更多。橙色表示也有反向调用。','分层取决于调入与调出数量，不是作者指定的架构层。只显示部分连线时，右侧仍可查看全部方向。']:['颜色和面积表示什么？','面积表示这个模块在当前范围内的文件占比。颜色只用来区分模块，不代表风险。','小区域可从图下方的名称按钮选择。'],'图例');
   showDetail();
  }
+ explain.attach(modeButton,['分层依赖图','从左到右看谁更常使用别人的代码、谁更常被使用。箭头指向提供功能的一方。','调用位置数不是运行次数。']);
+ explain.attach(mapButton,['模块地图','每块面积代表文件占比。点击一个模块，可以查看内部目录和调用关系。','切换到依赖图时，仍保留当前选择。']);
  modeButton.onclick=()=>{mode='dep';paint()};mapButton.onclick=()=>{mode='map';paint()};
  $('atlasHome').onclick=()=>{drawer(false);document.body.classList.add('atlasMode');scrollTo(0,0)};
  $('toDesk').onclick=()=>{document.body.classList.remove('atlasMode');scrollTo(0,0)};
