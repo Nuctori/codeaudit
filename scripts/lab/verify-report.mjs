@@ -29,6 +29,35 @@ export async function verifyReport(page, url) {
         b.click();
         if(q('studio').dataset.chart!==b.dataset.chart||!q('surface').querySelector('svg')||!q('selection').textContent||/undefined|NaN/.test(q('selection').textContent))throw Error('Invalid visual: '+b.textContent);
         if(!q('surface').querySelector('[data-pick]')&&!q('surface').querySelector('.emptyStudio'))throw Error('No interactive chart: '+b.textContent);
+        const picks=q('surface').querySelectorAll('[data-pick]');
+        if(picks.length&&[...picks].filter(n=>n.tabIndex===0).length!==1)throw Error('Expected one chart Tab stop: '+b.textContent);
+        if(b.dataset.chart==='0'){
+          const priority=q('selection').querySelector('[data-priority]');
+          if(priority){
+            const id=priority.dataset.priority;
+            priority.click();
+            if(q('studio').dataset.chart!=='4'||q('board').querySelector('select')?.value!==id)throw Error('Priority lost symbol identity');
+            b.click();
+          }
+        }
+        if(b.dataset.chart==='3')for(const point of picks){
+          if(point.querySelector('circle')?.getAttribute('fill')!=='#cb5b2d')continue;
+          point.dispatchEvent(new MouseEvent('click',{bubbles:true}));
+          if(!/复杂度净变化\s+[1-9]/.test(q('selection').innerText))throw Error('Growth bubble selected an unrelated function');
+        }
+        if(b.dataset.chart==='5'&&picks.length){
+          for(const bar of [...picks].slice(0,12)){
+            bar.dispatchEvent(new MouseEvent('click',{bubbles:true}));
+            const fn=q('selection').querySelector('button:not(.primary)');
+            if(!fn)continue;
+            const sha=q('selection').querySelector('h2').textContent;
+            fn.click();
+            if(q('studio').dataset.chart!=='4'||!q('selection').textContent.includes(sha))throw Error('Revision changed during navigation');
+            q('selection').querySelector('.primary').click();
+            if(q('selection').querySelector('h2').textContent!==sha)throw Error('Revision changed on return');
+            break;
+          }
+        }
       }
       open('接手问答');
       const questions = q('brief')?.querySelectorAll('[data-question]');
