@@ -1,4 +1,5 @@
 import {explainClient} from './explain';
+import {studioClient} from './studio';
 import {qualityClient} from './quality-view';
 import {atlas} from './atlas';
 import {dashboard} from './dashboard';
@@ -190,4 +191,5 @@ function render(index=0,key,state={}){
 $('back').onclick=()=>{page--;render()};$('next').onclick=()=>{page++;render()};$('clear').onclick=()=>jump(tab,group);$('query').oninput=()=>{page=0;render()};$('group').onchange=()=>jump(tab,Number($('group').value));jump(0);
 ${atlas}
 guide();
+${studioClient}
 `;

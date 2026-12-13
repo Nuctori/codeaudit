@@ -13,13 +13,24 @@ export async function verifyReport(page, url) {
   });
   try {
     await page.goto(url);
-    await page.waitForSelector('#atlas[data-ready="true"], body:not(.atlasMode) #tabs button', {timeout: 90000});
+    await page.waitForSelector('#studio[data-ready="true"]', {timeout: 90000});
     const result = await page.evaluate(async () => {
       const q = id => document.getElementById(id);
       const errors = window.__codeAuditReportErrors;
       if (!Array.isArray(errors)) throw Error('Missing navigation error collector');
       const hintMode = q('hintMode');
       if (!hintMode || hintMode.tagName !== 'BUTTON' || hintMode.disabled) throw Error('Missing or disabled point-to-read button: #hintMode');
+      const charts=q('rail').querySelectorAll('[data-chart]');
+      if(charts.length!==7||['brief','atlas','guide','top'].some(id=>q(id).offsetHeight))throw Error('Stacked or missing visual workspace');
+      const open=label=>{
+        [...q('rail').querySelectorAll('button')].find(x=>x.textContent===label).click();
+      };
+      for(const b of charts){
+        b.click();
+        if(q('studio').dataset.chart!==b.dataset.chart||!q('surface').querySelector('svg')||!q('selection').textContent||/undefined|NaN/.test(q('selection').textContent))throw Error('Invalid visual: '+b.textContent);
+        if(!q('surface').querySelector('[data-pick]')&&!q('surface').querySelector('.emptyStudio'))throw Error('No interactive chart: '+b.textContent);
+      }
+      open('接手问答');
       const questions = q('brief')?.querySelectorAll('[data-question]');
       if (questions?.length !== 14 || q('brief').dataset.ready !== 'true') throw Error('Missing takeover questions');
       for (const question of questions) {
@@ -27,6 +38,7 @@ export async function verifyReport(page, url) {
         const answer = q('directAnswer');
         if (!answer.querySelector('p')?.textContent || answer.querySelector('h2')?.textContent !== question.querySelector('b').textContent || /undefined|NaN/.test(answer.textContent)) throw Error('Missing direct answer: '+question.textContent);
       }
+      q('atlasHome').click();open('目录全景');
       if (q('atlas')) {
         if (q('atlas').dataset.ready !== 'true') throw Error('Atlas failed to initialize');
         if (q('guide')) {
