@@ -1,9 +1,11 @@
+import {takeoverClient} from './takeover';
 export const qualityStyle=String.raw`
 #guide{display:none}.atlasMode #guide{display:block;max-width:1640px;margin:auto;padding:14px 2.5vw 4px;color:#172f42}.atlasMode #atlas{padding-top:10px;scroll-margin-top:62px}#guide h1{font-size:21px;margin:0}#guide h2{font-size:16px;margin:0 0 7px}#guide h3{font-size:13px;margin:10px 0 4px;color:#376276}
 #guide .qHead,#guide .qNav,#guide .qActions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}#guide .qHead{justify-content:space-between}#guide small,#guide p{font-size:12px;line-height:1.6;margin:4px 0;color:#4b6474}#guide button{font-size:13px;padding:5px 9px;line-height:1.45;border:1px solid #d5e2e6;background:white;color:#154968;border-radius:6px;overflow-wrap:anywhere;min-width:0}#guide button:hover,#guide button[aria-pressed=true]{background:#e2f2ee;color:#085847;border-color:#90c8ba}#guide .qNav{margin:10px 0 8px}#guide .qNav button[aria-pressed=true]{background:#095b53;color:#fff;border-color:#095b53}#guide input{padding:6px 8px;font-size:13px;min-width:0;max-width:100%;margin-left:auto}#guide .qLayout{display:grid;grid-template-columns:minmax(0,1fr) minmax(310px,.85fr);gap:10px}#guide section{padding:14px;background:white;min-width:0;border:1px solid #dbe6ec;border-radius:12px;overflow-wrap:anywhere;max-height:430px;overflow:auto}#guide .qList button.rowQ{display:grid;grid-template-columns:1fr auto;width:100%;align-items:center;text-align:left;padding:7px 9px;gap:3px 10px;margin:4px 0;border-color:#e1e9ed}#guide .rowQ b{min-width:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}#guide .rowQ span{font-size:12px;color:#98501c;font-weight:600}#guide .rowQ small{grid-column:1/-1;margin:0;line-height:1.4}#guide .qNum{font-size:18px;font-weight:650;color:#975018;letter-spacing:.3px}#guide .qLine{padding:5px 0;border-bottom:1px solid #eaf0f3;font-size:13px;line-height:1.55}#guide .qLine b{color:#095b53}#guide .qLine button{margin-right:5px}#guide summary{cursor:pointer;font-size:13px;color:#095b53;margin:6px 0}#guide .barQ{display:block;height:4px;background:#cd8142;border-radius:4px;margin:3px 0}#guide .qActions{margin:7px 0}#guide .qAside{background:#fafffe}#guide .qSub{font-weight:500;color:#446171;font-size:12px}
 @media(max-width:820px){#guide .qLayout{grid-template-columns:100%}#guide .qList{max-height:270px}#guide .qAside{max-height:370px}#guide input{margin-left:0;width:100%}#guide section{padding:10px}#guide .qNav{gap:4px}#guide .qNav button{padding:4px 6px;font-size:12px}}
 `;
 export const qualityClient=String.raw`
+${takeoverClient}
 const metricMap=new Map((d.scopes?.metrics||[]).map(x=>[x.path,x]));
 const typeNames={CALLS:'方法调用',READ_CONSTANT:'读常量',READ_FIELD:'读字段',READ_PROPERTY:'读属性',WRITE_FIELD:'写字段',WRITE_PROPERTY:'写属性',TYPE:'引用类型',IMPLEMENTS:'实现接口',INHERITS:'继承',SUBSCRIBE:'订阅事件',UNSUBSCRIBE:'取消订阅',DELEGATE:'委托引用'};
 const typesText=a=>a.map(k=>typeNames[k]||k).join('、');
@@ -142,5 +144,6 @@ function guide(){
   append();group.firstChild.click();
  }
  draw();root.dataset.ready='true';
+ takeover((i,text)=>{active=[...tabs.keys()][i];query.value=text;draw();root.scrollIntoView()});
 }
 `;

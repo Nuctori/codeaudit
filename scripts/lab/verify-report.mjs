@@ -20,6 +20,13 @@ export async function verifyReport(page, url) {
       if (!Array.isArray(errors)) throw Error('Missing navigation error collector');
       const hintMode = q('hintMode');
       if (!hintMode || hintMode.tagName !== 'BUTTON' || hintMode.disabled) throw Error('Missing or disabled point-to-read button: #hintMode');
+      const questions = q('brief')?.querySelectorAll('[data-question]');
+      if (questions?.length !== 14 || q('brief').dataset.ready !== 'true') throw Error('Missing takeover questions');
+      for (const question of questions) {
+        question.click();
+        const answer = q('directAnswer');
+        if (!answer.querySelector('p')?.textContent || answer.querySelector('h2')?.textContent !== question.querySelector('b').textContent || /undefined|NaN/.test(answer.textContent)) throw Error('Missing direct answer: '+question.textContent);
+      }
       if (q('atlas')) {
         if (q('atlas').dataset.ready !== 'true') throw Error('Atlas failed to initialize');
         if (q('guide')) {
