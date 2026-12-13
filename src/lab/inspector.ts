@@ -57,6 +57,35 @@ export const inspectorClient=String.raw`
   function show(title){for(const b of tabs.children)b.setAttribute('aria-pressed',String(b.textContent===title));body.replaceChildren();body.scrollTop=0;lens.dataset.tab=title;pages[title]();}
   for(const title of Object.keys(pages))button(tabs,title,()=>show(title));
   lens.showModal();show(initial||(sha?'变更':file?(pack?.files?.[file]?'源码':'性质'):'笔记'));
-  function diffView(){say('未附加版本差异。')}
+  function diffView(){
+   if(!pack?.diffs?.length){say('没有打包历史差异。生成报告时可显式加 --include-diff，需要可验证的本地 Git 历史。');return}
+   const paths=new Map();let path=file;
+   for(let i=d.commits.length-1;i>=0;i--){const id=d.commits[i].sha;paths.set(id,path);const moves=original.evolution.renames.filter(x=>x.sha===id&&x.to===path);if(moves.length===1)path=moves[0].from;else if(moves.length)break}
+   const rows=pack.diffs.filter(x=>x.path===paths.get(x.sha)&&(!sha||x.sha===sha));
+   if(!rows.length){say((sha?sha+' · ':'')+'此文件没有匹配的已打包差异，不用其他版本替代。');for(const msg of pack.warnings)small(msg);return}
+   const tools=el(body,'div',null,'toolsRow'),revisions=el(tools,'select');revisions.setAttribute('aria-label','选择对比提交');
+   for(const row of rows)el(revisions,'option',row.sha.slice(0,12)+' · '+short(row.path)).value=row.sha;
+   let split=false,only=false;
+   const layout=button(tools,'左右对照',()=>{split=!split;layout.textContent=split?'统一差异':'左右对照';draw()});
+   const changesOnly=button(tools,'只看增删',()=>{only=!only;changesOnly.textContent=only?'显示上下文':'只看增删';draw()});
+   const label=say(''),delta=say(''),patch=el(body,'div',null,'lines');
+   function draw(){
+    const row=rows[revisions.selectedIndex],step=entries.find(v=>d.commits[v.at].sha===row.sha);patch.dataset.sha=row.sha;patch.replaceChildren();
+    label.textContent='文件对比 · '+row.oldPath+' → '+row.path+'　'+row.parent.slice(0,12)+' → '+row.sha;
+    delta.textContent=step?'当前函数：复杂度 '+step.before+' → '+step.after+'，嵌套 '+step.nestingBefore+' → '+step.nestingAfter+'。下方包含同文件其他修改。':'按首父提交展示文件差异，非当前工作区内容。';
+    let inside=false,left=0,right=0;
+    const cell=(parent,value,kind,num)=>{const span=el(parent,'span',null,'srcRow '+kind);el(span,'i',num);span.append(value)};
+    for(const raw of row.patch.split('\n')){
+     const match=/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(raw);
+     if(match){inside=true;left=Number(match[1]);right=Number(match[2]);cell(patch,raw,'hunk','');continue}
+     if(!inside||!['+','-',' '].includes(raw[0])){if(!only)cell(patch,raw,'','');continue}
+     const add=raw[0]==='+',del=raw[0]==='-',l=add?'':left++,r=del?'':right++;
+     if(only&&!add&&!del)continue;
+     if(split){const pair=el(patch,'div',null,'split');cell(pair,add?'':raw,del?'removed':'',l);cell(pair,del?'':raw,add?'added':'',r)}
+     else cell(patch,raw,add?'added':del?'removed':'',del?l:r);
+    }
+   }
+   revisions.onchange=draw;draw();
+  }
  }
 `;
