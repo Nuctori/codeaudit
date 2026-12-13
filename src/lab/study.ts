@@ -27,7 +27,7 @@ import {projectEvidence} from '../scip/project';
 import type {FlowOptions} from './flow';
 export interface StudyOptions { release?:ReleaseOptions; scip?:string; limit?:number; flow?:FlowOptions; roslynConfig?:string;native?:string;context?:string;conditional?:boolean;inter?:boolean|'deep' }
 /** Guard multi-pass evidence joins against a work tree edited mid-study. */
-function sourceStamp(root:string,origins?:Map<string,Evidence>){
+export function sourceStamp(root:string,origins?:Map<string,Evidence>,onChunk?:(name:string,size:number,chunk:Buffer)=>void){
  const h=createHash('sha256');
  const buffer=Buffer.allocUnsafe(256*1024);
  for(const name of discoverFiles(root,defaultPacks).keys()){
@@ -35,11 +35,13 @@ function sourceStamp(root:string,origins?:Map<string,Evidence>){
   try{
    const {size}=fstatSync(fd);
    h.update(JSON.stringify([name,size]));
+   if(!size)onChunk?.(name,0,Buffer.alloc(0));
    for(let remaining=size;remaining>0;){
     const bytes=readSync(fd,buffer,0,Math.min(buffer.length,remaining),null);
     if(!bytes)throw Error('分析期间源码发生变化：'+name);
     if(origins&&remaining===size)origins.set(name,classifyOrigin(name,buffer.toString('utf8',0,Math.min(2048,bytes))));
     h.update(buffer.subarray(0,bytes));
+    onChunk?.(name,size,buffer.subarray(0,bytes));
     remaining-=bytes;
    }
    if(fstatSync(fd).size!==size)throw Error('分析期间源码发生变化：'+name);
@@ -149,4 +151,6 @@ export async function study(directory:string,options:StudyOptions={}){
   hotspots,origins,project:project&&{...project,native:project.native&&{...project.native,relations:undefined}},context,conditional,inter,
    release,dependencies:project?.native?dependencies:undefined,scopes:graphs,quality:{entry,focus,regress,loops,recovery,roles,findings:findings(coreFiles,symbols,regress,recovery,roles)},symbols,edges,ir,graph,flow,evolution,pairs,commits,limitations};
 }
-export type Study=Awaited<ReturnType<typeof study>>;
+export type Study=Awaited<ReturnType<typeof study>> & {
+  sourcePack?:import('./source-pack').SourcePack;
+};

@@ -1,7 +1,8 @@
 import {existsSync,realpathSync} from 'node:fs';
 import {basename,dirname,resolve} from 'node:path';
 import {publish} from './publish';
-import {study,type StudyOptions} from './study';
+import {study,type Study,type StudyOptions} from './study';
+import {buildSourcePack} from './source-pack';
 import {renderStudy} from './view';
 function canonical(path:string){
  const abs=resolve(path);
@@ -14,6 +15,10 @@ export async function runStudy(argv:string[]){
  const options:StudyOptions={},seen=new Set<string>();let html='',json='';
  while(args.length){
   const flag=args.shift()!;
+  if(flag==='--include-source'||flag==='--include-diff'){
+   if(seen.has(flag))throw Error('重复参数: '+flag);
+   seen.add(flag);continue;
+  }
   if(flag==='--conditional'&&!options.conditional){options.conditional=true;continue}
   if(flag==='--inter'||flag==='--inter-deep'){
    if(options.inter)throw Error('跨过程选项重复');
@@ -49,7 +54,13 @@ export async function runStudy(argv:string[]){
  const paths=[html,json,release.scip,release.config,release.scip&&release.scip+'.native.json',release.scip&&release.scip+'.sha256.json',options.context,options.native,options.roslynConfig,options.scip,options.scip?options.scip+'.sha256.json':undefined].filter((s):s is string=>!!s).map(canonical);
  if(new Set(paths).size!==paths.length)throw Error('报告输出不得覆盖输入索引、哈希清单或其他报告');
  for(const out of [html,json])if(out&&existsSync(out))throw Error('study 只写入新报告，请选择未使用的输出路径：'+out);
- const data=await study(root,options);
+ const data:Study=await study(root,options);
+ const source=seen.has('--include-source'),diff=seen.has('--include-diff');
+ if(source||diff){
+  data.sourcePack=buildSourcePack(root,data,{source,diff});
+  console.error('此报告及 JSON 可能包含私有源码或 Git 变更，请勿公开分享。');
+  for(const message of data.sourcePack.warnings)console.error(message);
+ }
  const outputs=[];
  if(json)outputs.push({path:json,text:JSON.stringify(data)});
  if(html)outputs.push({path:html,text:renderStudy(data)});
