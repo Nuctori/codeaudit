@@ -73,7 +73,7 @@ function* rows(d:Study,{query,id,path,commit,evidence}:ReturnType<typeof parse>)
     case 'overview':{
       const {mode,stamp,history,scanned,parseErrors}=d.snapshot;
       yield {mode,stamp,history,scanned:d.quality.focus==='total'?scanned:d.hotspots.length,parseErrors:d.quality.focus==='total'?parseErrors:d.symbols.filter(s=>s.parseError).length,modules:d.hotspots.length,symbols:d.symbols.length,
-        calls:mode==='scip'?d.release?.calls.length??d.edges.length:null,dependencies:d.dependencies?.length??null,commits:d.commits.length,limitations:d.limitations.slice(0,2)};
+        calls:mode!=='scip'?null:d.quality.focus==='runtime'?(d.release?.calls.length??null):d.edges.length,dependencies:d.dependencies?.length??null,commits:d.commits.length,limitations:d.limitations.slice(0,2)};
       return;
     }
     case 'modules':

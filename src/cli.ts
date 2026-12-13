@@ -569,7 +569,14 @@ async function main(): Promise<void> {
  const operation=process.argv[2];
  if(operation==='query'||operation==='visualize'||operation==='knowledge'){
   try{const {offline}=await import('./lab/offline.js');offline(operation,process.argv.slice(3))}
-  catch(err){process.exitCode=1;process.stdout.write(JSON.stringify({ok:false,error:err instanceof Error?err.message.slice(0,240):'invalid input'}))}
+  catch(err){
+   process.exitCode=1;
+   const type=err instanceof Error?err.name:`NonError:${err===null?'null':typeof err}`;
+   const code=err && typeof err==='object' && 'code' in err ? err.code : undefined;
+   const message=err instanceof Error?err.message:typeof err==='string'?err:'non-Error exception';
+   process.stdout.write(JSON.stringify({ok:false,error:message.slice(0,240),type,
+    code:typeof code==='string'||typeof code==='number'?code:undefined}));
+  }
   return;
  }
 	if(process.argv[2]==='study'){
