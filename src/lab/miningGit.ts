@@ -1,5 +1,6 @@
 import {execFileSync} from 'node:child_process';
 import {extname} from 'node:path';
+import {createHash} from 'node:crypto';
 import {defaultPacks} from '../index';
 import {Extractor} from '../lang/extractor';
 import {initParser,loadLanguage} from '../loader';
@@ -14,9 +15,10 @@ export function safePath(path:string){
 const MB=1024*1024,MAX_VERSIONS=256,MAX_TOTAL=12*MB;
 type Rename={from:string,to:string,sha:string};
 type Edit={file:string,before:string,after:string,at:number};
-type Point={hash:string,complexity:number};
+type Point={hash:string,complexity:number,nesting:number};
 type Symbols=Map<string,Point|null>;
-type SymbolRow={id:string,path:string,name:string,complexity:number,complexityTrend:number,touches:number,evidence:number[]};
+type Step={at:number,before:number,after:number,nestingBefore:number,nestingAfter:number};
+type SymbolRow={id:string,path:string,name:string,complexity:number,complexityTrend:number,touches:number,evidence:number[],steps:Step[],partial:boolean};
 const identity=(kind:string|undefined,name:string)=>JSON.stringify([kind,name]);
 
 // Read raw object ids only. Even a path from a malicious commit is never joined to a local path.
@@ -29,7 +31,10 @@ function reader(root:string){
 }
 function lineage(git:ReturnType<typeof reader>,window:readonly Revision[],targets:Set<string>){
  const tip=window.at(-1)!.sha;
- if(!tip)throw Error('missing commit');
+ if(!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(tip??''))throw Error('missing commit');
+ const empty=createHash(tip.length===40?'sha1':'sha256').update('blob 0\0').digest('hex');
+ const partial=new Set<string>();
+ function stop(path:string){const file=paths.get(path);paths.delete(path);if(file)partial.add(file)}
  const log=git(['log','--first-parent','--no-show-signature','--no-renames','--no-ext-diff','--no-textconv','--raw','--relative','--no-abbrev','-z','--format=%H',`-n${window.length}`,tip,'--']).toString().split('\0');
  const paths=new Map([...targets].map(p=>[p,p])),edits:Edit[]=[],renames:Rename[]=[];
  let pos=0;
@@ -46,42 +51,56 @@ function lineage(git:ReturnType<typeof reader>,window:readonly Revision[],target
    if(kind==='M'&&ordinary(oldMode!)&&ordinary(newMode!)){
     const file=paths.get(path);if(file&&a!==b)edits.push({file,before:a!,after:b!,at:i});
    }else if(kind==='D'&&ordinary(oldMode!)){
-    if(!deleted.has(a!))deleted.set(a!,[]);deleted.get(a!)!.push(path);
+    // A work-tree recreation of a file absent at the pinned tip is not a successor.
+     stop(path);
+     if(!deleted.has(a!))deleted.set(a!,[]);deleted.get(a!)!.push(path);
    }else if(kind==='A'&&ordinary(newMode!)){
     if(!created.has(b!))created.set(b!,[]);created.get(b!)!.push(path);
-   }else paths.delete(path);
+   }else stop(path);
   }
   if(seen.size!==window[i]!.changes.length||window[i]!.changes.some(c=>!seen.has(c.path)))throw Error('different paths');
   for(const [oid,added] of created){
    const removed=deleted.get(oid);
    for(const to of added){
-    const file=paths.get(to);paths.delete(to);
-    if(!removed||removed.length!==1||added.length!==1||oid==='e69de29bb2d1d6434b8b29ae775ad8c2e48c5391')continue;
+    if(!removed||removed.length!==1||added.length!==1||oid===empty){stop(to);continue}
     const from=removed[0]!;renames.push({from,to,sha});
-    if(file&&extname(from)===extname(to))paths.set(from,file);
+    if(extname(from)!==extname(to)){stop(to);continue}
+    const file=paths.get(to);paths.delete(to);
+    if(file)paths.set(from,file);
    }
   }
  }
- return {edits,renames:renames.reverse()};
+ return {edits,renames:renames.reverse(),partial};
 }
 
 async function parseVersions(git:ReturnType<typeof reader>,edits:Edit[],limitations:string[]){
- const versions=new Map<string,Symbols>(),wanted=new Map<string,string>();
- for(const {file,before,after} of edits){
-  for(const oid of [after,before]){
-   const key=oid+extname(file);if(wanted.size<MAX_VERSIONS)wanted.set(key,oid);
+ const versions=new Map<string,Symbols>();
+ // Sample complete adjacent pairs only. Skip oversized pairs without spending
+ // the remaining slots on disconnected older history or unusable half-pairs.
+ const queue:{key:string,oid:string,size:number}[]=[],picked=new Set<string>(),blocked=new Set<string>();
+ const sizes=new Map<string,number>();let total=0;
+ const batch=512;
+ for(let offset=0;offset<edits.length;offset+=batch){
+  const rows=edits.slice(offset,offset+batch);
+  const missing=[...new Set(rows.flatMap(e=>blocked.has(e.file)?[]:[e.after,e.before]).filter(id=>!sizes.has(id)))];
+  if(missing.length){
+   const meta=git(['cat-file','--batch-check'],missing.join('\n')+'\n').toString().split('\n');
+   missing.forEach((id,i)=>{
+    const fields=meta[i]?.split(' '),n=Number(fields?.[2]);
+    sizes.set(id,fields?.[0]===id&&fields[1]==='blob'&&Number.isSafeInteger(n)&&n>=0?n:Infinity);
+   });
   }
+  for(const {file,after,before} of rows){
+   if(blocked.has(file))continue;
+   const pair=[after,before].map(oid=>({oid,key:oid+extname(file),size:sizes.get(oid)!})).filter(x=>!picked.has(x.key));
+   const bytes=pair.reduce((sum,q)=>sum+q.size,0);
+   if(pair.some(x=>x.size>MB)||queue.length+pair.length>MAX_VERSIONS||total+bytes>MAX_TOTAL){blocked.add(file);continue}
+   for(const q of pair){picked.add(q.key);queue.push(q)}
+   total+=bytes;
+  }
+  if(queue.length>=MAX_VERSIONS||total===MAX_TOTAL)break;
  }
- if(!wanted.size)return versions;
- const list=[...wanted.values()];
- const meta=git(['cat-file','--batch-check'],list.join('\n')+'\n').toString().split('\n');
- const queue:{key:string,oid:string,size:number}[]=[];let total=0,i=0;
- for(const [key,oid] of wanted){
-  const fields=meta[i++]!.split(' '),size=Number(fields[2]);
-  if(fields[0]!==oid||fields[1]!=='blob'||!Number.isSafeInteger(size)||size<0||size>MB||total+size>MAX_TOTAL)continue;
-  queue.push({key,oid,size});total+=size;
- }
- if(queue.length<wanted.size||wanted.size===MAX_VERSIONS)limitations.push('符号采样受限：至多 256 个历史版本、每个 1 MiB、共 12 MiB，优先近期版本。');
+ if(blocked.size||queue.length===MAX_VERSIONS||total===MAX_TOTAL)limitations.push('符号采样受限：至多 256 个历史版本、每个 1 MiB、共 12 MiB，优先近期完整版本对。');
  if(!queue.length)return versions;
  const data=git(['cat-file','--batch'],queue.map(q=>q.oid+'\n').join(''));
  const parser=await initParser(),pool=new Map<string,Extractor>();let offset=0,skipped=0;
@@ -97,9 +116,9 @@ async function parseVersions(git:ReturnType<typeof reader>,edits:Edit[],limitati
     if(raw.parseError){skipped++;continue}
     const map:Symbols=new Map();
     for(const c of raw.chunks){
-     if(c.kind!=='function'||c.complexity===undefined)continue;
+     if(c.kind!=='function')continue;
      const id=identity(c.kind,c.ownerClass?`${c.ownerClass}.${c.name}`:c.name);
-     map.set(id,map.has(id)?null:{hash:chunkId(c.normText),complexity:c.complexity});
+     map.set(id,map.has(id)||c.complexity===undefined?null:{hash:chunkId(c.normText),complexity:c.complexity,nesting:c.nesting});
     }
     versions.set(key,map);
    }catch{skipped++}
@@ -129,14 +148,22 @@ export async function symbolHistory(root:string,report:ScanReport,window:readonl
   for(const [file,edits] of groups){
    for(const [key,c] of candidates.get(file)!){
     if(!c||c.complexity===undefined){interrupted++;continue}
-    let hash=c.id,trend=0;const evidence:number[]=[];
+    let current:Point={hash:c.id,complexity:c.complexity,nesting:c.nesting};
+    let partial=data.partial.has(file);
+    const steps:Step[]=[];
     for(const e of edits){
      const before=parsed.get(e.before+extname(file))?.get(key),after=parsed.get(e.after+extname(file))?.get(key);
-     if(!before||!after||after.hash!==hash){interrupted++;break}
-     if(before.hash!==after.hash){evidence.push(e.at);trend+=after.complexity-before.complexity}
-     hash=before.hash;
+     if(!before||!after||after.hash!==current.hash||after.complexity!==current.complexity||after.nesting!==current.nesting){partial=true;break}
+     if(before.hash!==after.hash||before.complexity!==after.complexity||before.nesting!==after.nesting){
+      steps.push({at:e.at,before:before.complexity,after:after.complexity,nestingBefore:before.nesting,nestingAfter:after.nesting});
+     }
+     current=before;
     }
-    if(evidence.length)symbols.push({id:c.key,path:file,name:c.name,complexity:c.complexity,complexityTrend:trend,touches:evidence.length,evidence:evidence.reverse()});
+    if(partial)interrupted++;
+    if(!steps.length)continue;
+    steps.reverse();
+    symbols.push({id:c.key,path:file,name:c.name,complexity:c.complexity,complexityTrend:c.complexity-current.complexity,
+     touches:steps.length,evidence:steps.map(step=>step.at),steps,partial});
    }
   }
   if(interrupted)limitations.push('有 '+interrupted+' 条函数历史因身份歧义、内容变化、新增或版本缺失而断开；符号配对仅为已观察样本。');

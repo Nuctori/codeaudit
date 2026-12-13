@@ -6,6 +6,13 @@ import {discoverFiles} from '../engine/scan';
 import {compareCodepoints as cmp} from '../core/determinism';
 import {unknownReasons} from '../core/unknownReasons';
 import {readWindow,type Revision} from '../history/evolution';
+import {releaseGraph,type ReleaseOptions} from './release';
+import {scopes} from './scopes';
+import {coupling} from './coupling';
+import {findings} from './findings';
+import {recover} from './recovery';
+import {responsibility} from './responsibility';
+import {regressions} from './decay';
 import {architecture} from './architecture';
 import {mining} from './mining';
 import {buildIR} from './ir';
@@ -16,7 +23,7 @@ import {classifyOrigin,originSummary,type Evidence} from './origin';
 import {prepareProjection} from '../scip/projection';
 import {projectEvidence} from '../scip/project';
 import type {FlowOptions} from './flow';
-export interface StudyOptions { scip?:string; limit?:number; flow?:FlowOptions; roslynConfig?:string;native?:string;context?:string;conditional?:boolean;inter?:boolean|'deep' }
+export interface StudyOptions { release?:ReleaseOptions; scip?:string; limit?:number; flow?:FlowOptions; roslynConfig?:string;native?:string;context?:string;conditional?:boolean;inter?:boolean|'deep' }
 /** Guard multi-pass evidence joins against a work tree edited mid-study. */
 function sourceStamp(root:string,origins?:Map<string,Evidence>){
  const h=createHash('sha256');
@@ -77,9 +84,26 @@ export async function study(directory:string,options:StudyOptions={}){
   throw Error('调用与索引快照不一致，已中止报告生成。请重新核验同一份索引及源码。');
  const verified=new Set(ir.verifiedFiles);
  const project=projectEvidence(meta,options.scip,options.roslynConfig,edges,options.native,context);
+ const release=options.release?await releaseGraph(options.release,meta,options.scip):null;
+ if(release&&(!project?.native||release.sdk!==project.sdk||release.producer!==project.native.producer))throw Error('发布与全仓索引的 SDK 或原生证据版本不一致');
+ const dependencies=project?.native?.relations??[];
  const flow=await run(()=>programFlow(root,report,{accessors:true,...options.flow}));
  const inter=options.inter?await run(async()=>(await import('./inter.js')).interFlow(root,report,flow,options.inter==='deep')):null;
  const changes=await mining(root,report,window);
+ const regress=regressions(changes.symbols);
+ const verifiedFiles=ir.verifiedFiles;
+ const graphs=scopes(graph.modules.map(m=>({path:m.path,origin:labels.get(m.path)?.origin??'unknown'})),edges,dependencies,release,changes.pairs,
+  project?.native?.possible.flatMap(p=>p.candidates.map(c=>({from:p.file,to:c.file})))??[],verifiedFiles);
+ const product=new Set(graphs.metrics.filter(x=>x.businessFanIn!==null).map(x=>x.path));
+ const useBusiness=!release&&product.size>0;
+ const included=(e:{from:string;to:string})=>!useBusiness||product.has(e.from)&&product.has(e.to);
+ const coreCalls=release?.calls??edges.filter(included);
+ const coreFiles=release?.files??(useBusiness?[...product]:verifiedFiles);
+ const coreDeps=release?.dependencies??dependencies.filter(included);
+ const loops=coupling(root,coreCalls,window);
+ const recovery=coreFiles.length?recover(coreFiles,coreCalls,coreDeps,changes.pairs):null;
+ const roles=responsibility(report,ir);
+ const focus=release?'runtime':useBusiness?'business':'total';
  if(sourceStamp(root)!==stamp)throw Error('分析期间源码发生变化，已中止跨快照关联，请重试。');
  const conditional=projection?.verify(project?.native?.digest);
  if(conditional?.files.some(f=>!verified.has(f)))throw Error('条件编译投影缺少索引见证');
@@ -119,6 +143,7 @@ export async function study(directory:string,options:StudyOptions={}){
    '来源是文件路径或首部标记的推断，不是人工标签。路径包含历史记录；未度量项不计入分层前沿。',
   ...(window.length?['静态事实取当前工作区，修改次数取提交历史；同路径不保证同一逻辑实体。']:['没有可用的相邻提交对比，演化不可评估。'])])];
  return {schema:'codeaudit.study/1',snapshot:{...meta,stamp,history,scanned:report.stats.files,parseErrors:report.stats.parseErrors,skipped:report.stats.skippedFiles},
-  hotspots,origins,project,context,conditional,inter,symbols,edges,ir,graph,flow,evolution,pairs,commits,limitations};
+  hotspots,origins,project:project&&{...project,native:project.native&&{...project.native,relations:undefined}},context,conditional,inter,
+   release,dependencies:project?.native?dependencies:undefined,scopes:graphs,quality:{focus,regress,loops,recovery,roles,findings:findings(coreFiles,symbols,regress,recovery,roles)},symbols,edges,ir,graph,flow,evolution,pairs,commits,limitations};
 }
 export type Study=Awaited<ReturnType<typeof study>>;

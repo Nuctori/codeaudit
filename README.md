@@ -42,6 +42,20 @@ node scripts/roslyn/index.cjs ./snapshot ./calls.scip ./units.json --native --co
 node dist/cli.js study ./snapshot --scip ./calls.scip --roslyn-config ./units.json --native ./calls.scip.native.json --context ./gaps.json --conditional --inter-deep --flow-files 3000 --flow-functions 30000 --flow-blocks 300000 --html ./review.html
 ~~~
 
+### 用独立发布输入复核架构
+
+为发布配置准备独立源码目录（保留相同相对路径和原始字节，仅放实际纳入编译的文件），显式配置对应程序集、引用及条件符号，不能传 DEBUG、TOOLS。工具不执行目标工程，不替你求值 MSBuild 或证明最终二进制。先用同版生产器重新生成全仓与发布索引，旁路与旧版不兼容。输出路径应位于扫描目录外。
+
+~~~sh
+node scripts/roslyn/index.cjs ./snapshot ./full.scip ./dev.json --native
+node scripts/roslyn/index.cjs ./release-input ./release.scip ./release.json --native
+node dist/cli.js study ./snapshot --scip ./full.scip --native ./full.scip.native.json --roslyn-config ./dev.json --release-root ./release-input --release-scip ./release.scip --release-config ./release.json --limit 100 --html ./review.html
+~~~
+
+- `release` 是独立的发布配置静态代理。校验源码子集、SDK 记录、索引、引用及生产器。发布输入是否完整仍由调用方保证。未提供时不伪造发布结果，业务候选仅取两端均为 production 的开发图；没有业务文件则回到全仓。验证（含测试）及编辑器按来源投影、保留目标。`scopes.metrics` 按外部文件去重，`isolationFanIn` 仅指根目录 `isolated_verification/`，不等于所有验证和测试。排名在业务文件中按入度并列。非调用引用不进入方法扇入，候选派发也不建确定边。
+- `quality.recovery` 按当前优先图的有向文件对恢复候选模块、调用和全关系强连通分量；同改只作对照。`quality.findings` 列出仍高出可比起点 5 点复杂度或 2 层嵌套、跨文件调用环组、至少 8 个方法且至少 2 个方法群、复杂度至少 15 且嵌套至少 3 层的记录。均为人工审查线索，不是评分。`quality.regress` 同时保留更小的变化，按开发快照路径与 Git 连续后缀对比，回退后的数值不再归给原提交。没有历史独立编译证据时，不把行的出现等同于环的引入。
+- 共享实例状态和类内调用只给出单文件内聚代理，不补猜部分类型；整函数规范化指纹相同不证明语义相同。未观察到内部引用不是删除建议。工作台保留全仓口径。
+
 - [工程提取](scripts/context/README.md)：仅静态解析支持的 csproj 和 Unity asmdef/asmref 子集；两个输出位于扫描根外。文件归属、循环或项目引用无法证明时只出缺口清单。不能替代 Unity、MSBuild 条件求值、NuGet 或源生成器。
 - 索引器 --native 额外输出 Roslyn CFG 与当前程序集及显式直接源码引用内的虚方法/接口候选。study 仅从显式 --native 路径读取；须同时传同次索引、生成时使用的配置。核对源、程序集、索引、旁路、生产器版本，SDK 为生成记录。文件漂移或换版本请重新生成。哈希验证一致性，不证明发布者可信。
 - --context 针对自动生成的配置和缺口报告。索引生成及 study 均复核工程和源码快照，任一漂移需重新提取、生成并核对。复核通过不代表缺口为零。
@@ -307,7 +321,7 @@ node dist/cli.js history . --limit 30 --html history.html
 ```bash
 npm install
 npm run build
-npm test    # 854 个测试：单元 + 多语言 E2E + 合成大库 + 自扫描 + 交叉审计 + 范畴律对抗（十轮）
+npm test    # 888 个测试：单元 + 多语言 E2E + 合成大库 + 自扫描 + 交叉审计 + 范畴律对抗（十轮）
 ```
 
 测试分五层：单元（tarjan/analyze/hash 契约）、多语言 E2E（pyshop/tsapp/jsapp）、边界 E2E（空目录/损毁文件/再导出环）、合成大库（300 文件 2400+ chunks，确定性验证）、交叉审计（随机图对照朴素参考实现 + 对抗性输入，32 维，见 [AUDIT.md](AUDIT.md)）。

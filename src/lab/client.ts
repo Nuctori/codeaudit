@@ -1,4 +1,5 @@
 import {explainClient} from './explain';
+import {qualityClient} from './quality-view';
 import {atlas} from './atlas';
 import {dashboard} from './dashboard';
 import {flowVisual} from './flow-visual';
@@ -12,12 +13,13 @@ const fmt=x=>x==null?'—':typeof x==='number'?x.toLocaleString('zh-CN',{maximum
 const pct=x=>x==null?'—':fmt(x*100)+'%',ratio=(x,y)=>y?fmt(x)+' / '+fmt(y):'—';
 function el(root,tag,text,cls){const node=document.createElement(tag);if(text!=null)node.textContent=text;if(cls)node.className=cls;root.append(node);return node}
 const proof=$('proof');
+${qualityClient}
 function more(label,value,open=false){const det=el(proof,'details');det.open=open;el(det,'summary',label);const load=()=>{if(det.open&&det.children.length===1)el(det,'pre',JSON.stringify(value,null,2))};det.ontoggle=load;load()}
 function button(parent,text,action){const b=el(parent,'button',text);b.onclick=action;return b}
 const views=['概览','架构','程序流','热点','演化','变更','证据'];
-const groups=[['观察范围','来源分层','跨来源调用','编译单元'],['文件','目录','类','调用点','社区','结构偏差','依赖矩阵'],['函数','符号效应','编译器 CFG','可能派发','跨过程依赖','跨过程切片'],['频率 × 复杂度','前沿','共同变化','未观察到直接边','有修改但无复杂度'],['路径','函数演化','函数同改','重命名'],['提交'],['分析边界','语义关系','实体','未知来源','索引缺口','编译器读写','诊断与弃判']];
+const groups=[['观察范围','来源分层','跨来源调用','编译单元'],['文件','目录','类','调用点','社区','结构偏差','依赖矩阵'],['函数','符号效应','编译器 CFG','可能派发','跨过程依赖','跨过程切片'],['频率 × 复杂度','前沿','共同变化','仅观察到同改','有修改但无复杂度'],['路径','函数演化','函数同改','重命名'],['提交'],['分析边界','语义关系','实体','未知来源','索引缺口','编译器读写','诊断与弃判']];
 const titles=['审计工作台','代码怎样连接？','控制与数据如何流动？','复杂且频繁变化的文件','哪些路径与函数一起修改？','提交改变了哪些路径？','依据与缺口'];
-const notes=['各行分母不同，覆盖不代表准确率。点击指标查看对应证据。','仅把经核验的调用点用于图度量。扇入、扇出按外部邻居去重；社区是局部优化结果。','语句级函数内模型。点击基本块查看 def-use、活跃变量与前后向切片。动态行为与不支持的路径不可证明。','横轴：单文件最高函数复杂度；纵轴：窗口内修改次数。绿色点为两轴均不被其他文件支配的前沿，非缺陷判定。','第一父链。共同变化比例以各自合格提交为分母，Lift = 1 是独立基线。小样本不能判定因果。','仅已提交的相邻版本。编号从旧到新；不显示作者、提交消息或源码。','展开事实查看提供器、证据类型和位置。缺少证明不等于没有依赖。'];
+const notes=['各行分母不同，覆盖不代表准确率。点击指标查看对应证据。','工作台为全仓方法调用。各图独立扇入见文件详情。扇入、扇出按外部邻居去重；社区是局部优化结果。','语句级函数内模型。点击基本块查看 def-use、活跃变量与前后向切片。动态行为与不支持的路径不可证明。','横轴：单文件最高函数复杂度；纵轴：窗口内修改次数。绿色点为两轴均不被其他文件支配的前沿，非缺陷判定。','第一父链。共同变化比例以各自合格提交为分母，Lift = 1 是独立基线。小样本不能判定因果。','仅已提交的相邻版本。编号从旧到新；不显示作者、提交消息或源码。','展开事实查看提供器、证据类型和位置。缺少证明不等于没有依赖。'];
 const life={'one-off':'一次性',persistent:'持续',emerging:'新兴',cooling:'降温',intermittent:'间歇',burst:'集中',insufficient:'样本不足'};
 const labels={production:'业务',framework:'框架',generated:'生成',vendor:'第三方',test:'测试',verification:'验证',tooling:'工具',legacy:'历史',unknown:'未分类'};
 const originFilter=document.createElement('select');originFilter.setAttribute('aria-label','代码来源');originFilter.id='origin';$('query').after(originFilter);
@@ -76,7 +78,7 @@ function describe(x){
  if(tab===2&&group===5)return [nameOf(x.seed.key)+' · 块 '+x.seed.block,sym.get(x.seed.key)?.file+' · 前向 '+x.forward.length+' · 后向 '+x.backward.length];
  if(tab===2)return [x.name+' · '+x.file+':'+x.line,group===0?x.blocks.length+' 个块 · '+x.defUse.length+' 条定义使用链':'复杂度 '+fmt(x.complexity)+' · 直接效应 '+(x.direct.join(', ')||'未观察到')+' · 未解析 '+fmt(x.unknownSites)];
  if(tab===3&&(group<2||group===4))return [(x.frontier?'◆ ':'')+x.path,labels[x.origin]+' · '+'最高复杂度 '+fmt(x.complexity)+' · 修改 '+fmt(x.touches)+' 次 · 趋势 '+fmt(x.trend)+' · '+(life[x.lifecycle]||'—')];
- if(tab===3||tab===4&&group===2)return [tab===4?editLabel(x.a)+' ↔ '+editLabel(x.b):x.a+' ↔ '+x.b,'同改 '+x.together+' 次 · Lift '+fmt(x.lift)+' · Jaccard '+fmt(x.jaccard)+(x.smallSample?' · 小样本':'')+(tab===3?' · '+(x.observed===null?'静态证据不足':x.observed?'已观察到调用':'未观察到直接调用'):'')];
+ if(tab===3||tab===4&&group===2)return [tab===4?editLabel(x.a)+' ↔ '+editLabel(x.b):x.a+' ↔ '+x.b,'同改 '+x.together+' 次 · Lift '+fmt(x.lift)+' · Jaccard '+fmt(x.jaccard)+(x.smallSample?' · 小样本':'')+(tab===3?' · '+(reason(x)):'')];
  if(tab===4&&group===3)return [x.from+' → '+x.to,x.sha];
  if(tab===4)return [(x.name?x.name+' · ':'')+x.path,'修改 '+x.touches+' 次 · '+(group===0?'趋势 '+fmt(x.trend)+' · '+(life[x.lifecycle]||'—'):'复杂度变化 '+fmt(x.complexityTrend))];
  if(tab===5)return [x.date.slice(0,10)+' · '+x.sha,x.count+' 个路径'+(x.count>30?' · 不参与配对':'')];
@@ -122,9 +124,10 @@ function inspect(x){inspector.scrollTop=0;proof.replaceChildren();$('kind').text
  if(tab===5){const i=d.commits.indexOf(x);for(const f of d.evolution.files.filter(f=>f.evidence.includes(i)))button(proof,f.path,()=>jump(4,0,f.path));return}
  if(tab===1&&group===6){for(const i of x.evidence){const e=d.graph.evidence[i];el(proof,'article',nameOf(e.from)+' → '+nameOf(e.to)+' · '+e.path+':'+(e.range[0]+1)+':'+(e.range[1]+1))}return}
  if(tab===1&&group===3){el(proof,'p','SCIP · 调用标识符，UTF-16 零基半开区间');for(const key of [x.caller,x.callee]){const a=sym.get(key);if(a)button(proof,a.file+':'+a.line+' '+a.name,()=>locate(key))}}
- if(tab===3&&(group===2||group===3)||tab===4&&group===2){el(proof,'p','A → B '+pct(x.fromA)+' ('+x.together+'/'+x.denA+')　B → A '+pct(x.fromB)+' ('+x.together+'/'+x.denB+')');el(proof,'p','稳定性 '+pct(x.stability)+' · PMI '+fmt(x.pmi)+' · 衰减同改 '+fmt(x.decayedTogether));if(tab===3)for(const p of [x.a,x.b])button(proof,p,()=>jump(1,0,p));steps(x.evidence);return}
+ if(tab===3&&(group===2||group===3)||tab===4&&group===2){el(proof,'p','A → B '+pct(x.fromA)+' ('+x.together+'/'+x.denA+')　B → A '+pct(x.fromB)+' ('+x.together+'/'+x.denB+')');el(proof,'p','稳定性 '+pct(x.stability)+' · PMI '+fmt(x.pmi)+' · 衰减同改 '+fmt(x.decayedTogether));if(tab===3)el(proof,'p',reason(x));if(tab===3)for(const p of [x.a,x.b])button(proof,p,()=>jump(1,0,p));steps(x.evidence);return}
  if(tab===2&&group===1){if(d.flow.functions.some(f=>f.key===x.key))button(proof,'查看程序流',()=>locate(x.key));button(proof,'查询关系',()=>jump(6,1,x.name))}
- if(tab===1&&group===0||tab===3&&(group<2||group===4)||tab===4&&group===0)openPath(x.path);
+ if(tab===1&&group===0)fileDegrees(proof,x.path);
+  if(tab===1&&group===0||tab===3&&(group<2||group===4)||tab===4&&group===0)openPath(x.path);
  if(tab===4&&group===1)steps(x.evidence);
  more('事实记录',x,!(tab===1&&group===0||tab===3&&[0,1,4].includes(group)||tab===4&&group===0));
 }
@@ -146,7 +149,7 @@ function source(){
  if(tab===1){const a=d.graph;if(group===6)return a.dsm?.cells||[];if(group===4)return (a.communities||[]).map((v,i)=>({label:'社区 '+(i+1),desc:JSON.stringify(v).slice(0,160),...v}));if(group===5)return a.directoryDeviation?Object.entries(a.directoryDeviation).map(([label,data])=>({label,data,desc:'目录与社区不一致处'})):[];return [a.modules,a.directories,a.classes,d.edges][group]}
  if(tab===2)return [d.flow.functions,d.symbols,native?.functions,native?.possible,d.inter?.relations,d.inter?.slices][group]||[];
  if(tab===3){
-  if(group===2||group===3)return group===2?d.pairs:d.pairs.filter(x=>x.observed===false);
+  if(group===2||group===3)return group===2?d.pairs:d.pairs.filter(x=>pairMap.get(x)?.kind==='history');
   const o=originFilter.value,items=o?d.hotspots.filter(x=>x.origin===o).map(x=>({...x,frontier:localBest.get(o).has(x.path)})):d.hotspots;
   return group===4?items.filter(x=>x.touches!=null&&x.complexity==null):group===1?items.filter(x=>x.frontier):items;
  }
@@ -171,7 +174,7 @@ function render(index=0,key,state={}){
  if(tab===0&&group===0&&!q)overview();
  if(tab===3&&group<2)scatter(rows);
  if(key||state.path||state.edge){const i=rows.findIndex(x=>key?x.key===key:state.path?x.path===state.path:x===state.edge);if(i<0)throw Error('无法定位当前证据');page=Math.floor(i/N);index=i%N}
- if(tab===3&&(group===2||group===3))$('note').textContent='至少同改两次。即使两个文件均已核验，未观察到直接边也不代表没有间接依赖。';
+ if(tab===3&&(group===2||group===3))$('note').textContent='至少同改两次。按全仓调用、静态引用与可能派发区分。仅同改不等于隐性依赖。';
  if(tab===3&&group===4)$('note').textContent='有修改记录，但没有可测量函数复杂度。可能是资源、已删除路径、语法错误或无函数体，不能计为零。';
  if(o&&canFilter)$('note').textContent+=' 来源按文件路径或头部推断。调用及同改按起点或 A 端筛选；架构度数仍基于原图。';
  explain.help($('note'),[groups[tab][group],lessons[tab][group],'— 表示缺少可用数据，不等于零。'],groups[tab][group]);
@@ -186,4 +189,5 @@ function render(index=0,key,state={}){
 }
 $('back').onclick=()=>{page--;render()};$('next').onclick=()=>{page++;render()};$('clear').onclick=()=>jump(tab,group);$('query').oninput=()=>{page=0;render()};$('group').onchange=()=>jump(tab,Number($('group').value));jump(0);
 ${atlas}
+guide();
 `;

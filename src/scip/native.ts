@@ -11,7 +11,9 @@ type FunctionRow={role?:string,name:string,line:number,blocks:Block[],edges:Edge
 type Candidate={name:string,file:string,line:number};
 type Possible={line:number,column:number,kind:string,target:string,candidates:Candidate[],truncated:boolean};
 type Flow={functions:FunctionRow[],possible:Possible[],skipped:number,limitations:string[],truncated:boolean};
-type Document={file:string,flow:Flow,inactive?:[number,number][]};
+const kinds=new Set(['READ_CONSTANT','READ_FIELD','WRITE_FIELD','READ_PROPERTY','WRITE_PROPERTY','TYPE','IMPLEMENTS','INHERITS','SUBSCRIBE','UNSUBSCRIBE','DELEGATE']);
+export type Dependency={from:string;to:string;kind:string;line:number;column:number;targetLine:number};
+type Document={file:string,flow:Flow,inactive?:[number,number][],dependencies:{items:Omit<Dependency,'from'>[];truncated:boolean}};
 type Manifest={index:string;fingerprint:string;files:Record<string,string>;native?:{schema:string;sha256:string;producer:string}};
 function requireValid(ok:unknown):asserts ok{
  if(!ok)throw Error('Roslyn 原生证据缺失、结构异常或版本不匹配，请重新生成');
@@ -34,7 +36,7 @@ export function readNative(path:string,m:Manifest){
  const bytes=readFileSync(path);
  requireValid(bytes.length===stat.size&&hash(bytes)===ref.sha256);
  const data=JSON.parse(bytes.toString('utf8'));
- const producer=hash(JSON.stringify(['Program.cs','NativeFlow.cs'].map(f=>hash(readFileSync(resolve(__dirname,'../../scripts/roslyn',f))))));
+ const producer=hash(JSON.stringify(['Program.cs','NativeFlow.cs','Dependencies.cs'].map(f=>hash(readFileSync(resolve(__dirname,'../../scripts/roslyn',f))))));
  requireValid(ref.producer===producer&&data.schema===ref.schema&&data.producer===producer&&data.index===m.index&&
   data.fingerprint===m.fingerprint&&data.source===hash(JSON.stringify(m.files))&&Array.isArray(data.documents));
  return {documents:data.documents as Document[],schema:ref.schema,producer,digest:ref.sha256};
@@ -45,9 +47,18 @@ export function nativeEvidence(path:string,m:Manifest,verified:ReadonlyMap<strin
  const functions:(FunctionRow&{file:string})[]=[],possible:(Possible&{file:string})[]=[];
  let skipped=0,truncatedFiles=0,excludedFiles=0;
  const limitations=new Set<string>();
- for(const {file,flow} of data.documents as Document[]){
+ const relations:Dependency[]=[];let truncatedDependencies=0;
+ for(const {file,flow,dependencies} of data.documents as Document[]){
   requireValid(paths.delete(file));
+  requireValid(dependencies&&Array.isArray(dependencies.items)&&typeof dependencies.truncated==='boolean');
   if(!verified.has(file)){excludedFiles++;continue}
+  if(dependencies.truncated)truncatedDependencies++;
+  for(const item of dependencies.items){
+   requireValid(item&&typeof item.to==='string'&&Object.hasOwn(m.files,item.to)&&kinds.has(item.kind)&&
+    [item.line,item.column,item.targetLine].every(v=>integer(v)&&v>0));
+   const {to,kind,line,column,targetLine}=item;
+   if(to!==file&&verified.has(to))relations.push({from:file,to,kind,line,column,targetLine});
+  }
   requireValid(flow&&integer(flow.skipped)&&Array.isArray(flow.functions)&&Array.isArray(flow.possible)&&
    typeof flow.truncated==='boolean'&&Array.isArray(flow.limitations));
   skipped+=flow.skipped;if(flow.truncated)truncatedFiles++;
@@ -61,5 +72,5 @@ export function nativeEvidence(path:string,m:Manifest,verified:ReadonlyMap<strin
   }
  }
  requireValid(!paths.size);
- return {schema:data.schema,producer:data.producer,digest:data.digest,functions,possible,skipped,truncatedFiles,excludedFiles,limitations:[...limitations]};
+ return {relations,truncatedDependencies,schema:data.schema,producer:data.producer,digest:data.digest,functions,possible,skipped,truncatedFiles,excludedFiles,limitations:[...limitations]};
 }

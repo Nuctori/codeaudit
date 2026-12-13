@@ -20,6 +20,14 @@ export async function verifyReport(page, url) {
       if (!Array.isArray(errors)) throw Error('Missing navigation error collector');
       if (q('atlas')) {
         if (q('atlas').dataset.ready !== 'true') throw Error('Atlas failed to initialize');
+        if (q('guide')) {
+          if(q('guide').dataset.ready!=='true')throw Error('Guide not ready');
+          for(const tab of q('guide').querySelectorAll('.qNav button')){
+            tab.click();
+            if(!q('qEvidence').textContent||/undefined|NaN/.test(q('qEvidence').textContent))throw Error('Invalid finding: '+tab.textContent);
+          }
+          q('atlasGraph').value='total';q('atlasGraph').dispatchEvent(new Event('change'));
+        }
         for (const id of ['depMode', 'mapMode']) {
           q(id).click();
           const node = q('atlasArt').querySelector('[data-module]');

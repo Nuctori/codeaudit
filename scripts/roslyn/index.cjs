@@ -34,7 +34,7 @@ async function main(){
   const sdk=execFileSync('dotnet',['--version'],{...sdkOptions,encoding:'utf8'}).trim();
   const major=Number(sdk.split('.')[0]);if(!Number.isInteger(major)||major<8)throw Error('Requires .NET SDK 8+');
   fs.copyFileSync(path.join(__dirname,'Program.cs'),path.join(dir,'Program.cs'));
-  if(native)fs.copyFileSync(path.join(__dirname,'NativeFlow.cs'),path.join(dir,'NativeFlow.cs'));
+  if(native)for(const name of ['NativeFlow.cs','Dependencies.cs'])fs.copyFileSync(path.join(__dirname,name),path.join(dir,name));
   write('NuGet.Config','<configuration><packageSources><clear/></packageSources></configuration>');
   write('Provider.csproj',`<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType>${native?'<DefineConstants>CODEAUDIT_NATIVE</DefineConstants>':''}<TargetFramework>net${major}.0</TargetFramework><NuGetAudit>false</NuGetAudit></PropertyGroup><ItemGroup><Reference Include="Microsoft.CodeAnalysis" HintPath="$(MSBuildToolsPath)/Roslyn/bincore/Microsoft.CodeAnalysis.dll"/><Reference Include="Microsoft.CodeAnalysis.CSharp" HintPath="$(MSBuildToolsPath)/Roslyn/bincore/Microsoft.CodeAnalysis.CSharp.dll"/></ItemGroup></Project>`);
   const expected=new Map(assemblies.map(u=>[u.name,u.references]));
@@ -46,8 +46,8 @@ async function main(){
   const {IndexSchema,PositionEncoding,SymbolRole,SymbolInformation_Kind}=await import('@scip-code/scip');
   const hashes=Object.create(null),documents=[],nativeDocs=[];
   for(const line of fs.readFileSync(path.join(dir,'sites.ndjson'),'utf8').trimEnd().split('\n')){
-   const {file,sha:hash,occurrences,flow,inactive}=JSON.parse(line);
-   if(native){if(!flow)throw Error('Missing native evidence');nativeDocs.push({file,flow,inactive})}
+   const {file,sha:hash,occurrences,flow,inactive,dependencies}=JSON.parse(line);
+   if(native){if(!flow)throw Error('Missing native evidence');nativeDocs.push({file,flow,inactive,dependencies})}
    if(ordered[documents.length]!==file||sha(fs.readFileSync(path.join(root,file)))!==hash)throw Error('Source changed during indexing');
    hashes[file]=hash;
    const symbols=[];
@@ -67,7 +67,7 @@ async function main(){
   }
   const outputs=[{path:out,text:bytes}];
   if(native){
-   const schema='codeaudit.native/1',producer=sha(JSON.stringify(['Program.cs','NativeFlow.cs'].map(name=>sha(fs.readFileSync(path.join(dir,name))))));
+   const schema='codeaudit.native/1',producer=sha(JSON.stringify(['Program.cs','NativeFlow.cs','Dependencies.cs'].map(name=>sha(fs.readFileSync(path.join(dir,name))))));
    const text=JSON.stringify({schema,producer,index:meta.index,fingerprint:meta.fingerprint,source:sha(JSON.stringify(hashes)),documents:nativeDocs});
    if(Buffer.byteLength(text)>128*1024*1024)throw Error('Native evidence exceeds 128 MiB; split the compilation');
    meta.native={schema,producer,sha256:sha(text)};

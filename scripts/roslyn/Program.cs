@@ -140,7 +140,7 @@ void Generate(StreamWriter output) {
                     t.IsKind(SyntaxKind.ElifDirectiveTrivia)||t.IsKind(SyntaxKind.ElseDirectiveTrivia)||t.IsKind(SyntaxKind.EndIfDirectiveTrivia))
                 .Select(t=>new[]{t.FullSpan.Start,t.FullSpan.End}).ToArray();
             if(inactive.Length>0&&tree.GetDiagnostics().Any(d=>d.Severity==DiagnosticSeverity.Error))inactive=Array.Empty<int[]>();
-            output.WriteLine(JsonSerializer.Serialize(new {file=tree.FilePath,sha=sources[tree.FilePath],occurrences,flow,inactive}));
+            output.WriteLine(JsonSerializer.Serialize(new {file=tree.FilePath,sha=sources[tree.FilePath],occurrences,flow,inactive,dependencies=Dependencies.Analyze(tree,model)}));
 #else
             output.WriteLine(JsonSerializer.Serialize(new {file=tree.FilePath,sha=sources[tree.FilePath],occurrences}));
 #endif

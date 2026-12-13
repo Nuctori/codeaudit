@@ -10,6 +10,7 @@ function canonical(path:string){
 }
 export async function runStudy(argv:string[]){
  const args=argv.slice(),root=resolve(args[0]&&!args[0].startsWith('-')?args.shift()!:'.');
+ const release:Partial<import('./release').ReleaseOptions>={};
  const options:StudyOptions={},seen=new Set<string>();let html='',json='';
  while(args.length){
   const flag=args.shift()!;
@@ -22,6 +23,9 @@ export async function runStudy(argv:string[]){
   if(seen.has(flag)||!value||value.startsWith('-'))throw Error('缺失或重复参数: '+flag);
   seen.add(flag);
   if(flag==='--scip')options.scip=resolve(value);
+  else if(flag==='--release-root')release.root=resolve(value);
+  else if(flag==='--release-scip')release.scip=resolve(value);
+  else if(flag==='--release-config')release.config=resolve(value);
   else if(flag==='--context')options.context=resolve(value);
   else if(flag==='--native')options.native=resolve(value);
   else if(flag==='--roslyn-config')options.roslynConfig=resolve(value);
@@ -38,7 +42,11 @@ export async function runStudy(argv:string[]){
   else throw Error('无效参数: '+flag);
  }
  if(!html&&!json)throw Error('study 需要 --html <报告.html> 或 --json <报告.json>');
- const paths=[html,json,options.context,options.native,options.roslynConfig,options.scip,options.scip?options.scip+'.sha256.json':undefined].filter((s):s is string=>!!s).map(canonical);
+ if(Object.keys(release).length){
+  if(!release.root||!release.config||!release.scip)throw Error('请同时提供 --release-root、--release-scip 和 --release-config');
+  options.release={root:release.root,config:release.config,scip:release.scip};
+ }
+ const paths=[html,json,release.scip,release.config,release.scip&&release.scip+'.native.json',release.scip&&release.scip+'.sha256.json',options.context,options.native,options.roslynConfig,options.scip,options.scip?options.scip+'.sha256.json':undefined].filter((s):s is string=>!!s).map(canonical);
  if(new Set(paths).size!==paths.length)throw Error('报告输出不得覆盖输入索引、哈希清单或其他报告');
  for(const out of [html,json])if(out&&existsSync(out))throw Error('study 只写入新报告，请选择未使用的输出路径：'+out);
  const data=await study(root,options);

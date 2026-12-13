@@ -1,8 +1,8 @@
 // One popover for the entire offline report. All project-derived strings stay in text nodes.
 export const explainStyle=String.raw`
-#meaning{position:fixed;z-index:50;width:min(334px,calc(100vw - 24px));max-height:min(390px,70vh);overflow:auto;overflow-wrap:anywhere;background:#102e3f;color:#eff8ff;border:1px solid #375769;box-shadow:0 9px 30px #102c4036;border-radius:12px;padding:14px 16px;font:13px/1.6 system-ui,'Microsoft YaHei',sans-serif;text-align:left}
-#meaning strong{display:block;color:white;font-size:15px;margin-bottom:6px}#meaning p{margin:5px 0;color:#f1f7fa}#meaning small{display:block;color:#bfe8dd;border-top:1px solid #ffffff30;padding-top:7px;margin-top:8px;font-size:12px}
-#meaning:before{content:'读图提示';display:block;color:#89dac6;font-size:11px;letter-spacing:1px;margin-bottom:3px}
+#meaning{position:fixed;z-index:50;width:min(270px,calc(100vw - 24px));max-height:min(390px,70vh);overflow:auto;overflow-wrap:anywhere;background:#102e3f;color:#eff8ff;border:1px solid #375769;box-shadow:0 9px 30px #102c4036;border-radius:7px;padding:7px 10px;font:12px/1.42 system-ui,'Microsoft YaHei',sans-serif;text-align:left}
+#meaning strong{display:block;color:white;font-size:13px;margin-bottom:2px}#meaning p{margin:0;color:#f1f7fa}#meaning small{display:block;color:#bfe8dd;margin-top:3px;font-size:12px}
+#meaning.brief{width:max-content;max-width:min(270px,calc(100vw - 24px))}
 #atlas .why,.why,#proof .why{display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;width:21px;height:21px;padding:0;border-radius:50%;border:1px solid #a8c5c7;background:#f1f9f7;color:#116657;margin:0 4px;font:bold 13px system-ui;flex:none;cursor:help}
 #hintMode{white-space:nowrap;order:2;color:#105e54;padding:6px 9px}#hintMode[aria-pressed=true]{background:#105e54;color:#fff}#hintMode:before{content:'?';font-weight:bold;margin-right:6px}
 [data-explain]:focus-visible{outline:2px solid #197bc3;outline-offset:1px}body.readMode [data-explain],body.readMode [data-explain] *{cursor:help!important}#scope[data-explain],.facts [data-explain]{cursor:help;text-decoration:underline dotted #789aab;text-underline-offset:4px}
@@ -21,7 +21,7 @@ const explain=(()=>{
   if(!target?.isConnected||!notes.has(target))return;
   hide();shown=target;pinned=hold;
   const value=notes.get(target),[title,body,limit]=typeof value==='function'?value():value;
-  box.replaceChildren();el(box,'strong',title);el(box,'p',body);if(limit)el(box,'small',limit);
+  box.replaceChildren();box.classList.toggle('brief',!title);if(title)el(box,'strong',title);el(box,'p',body);if(limit&&(hold||target.classList.contains('why')))el(box,'small',limit);
   previous=target.getAttribute('aria-describedby');target.setAttribute('aria-describedby',previous?previous+' meaning':'meaning');
   box.hidden=false;box.scrollTop=0;
   const r=target.getBoundingClientRect(),w=box.offsetWidth,h=box.offsetHeight;
