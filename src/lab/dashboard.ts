@@ -36,9 +36,10 @@ function overview(){
  }
  if(d.commits.length){
   const area=el($('plot'),'div',null,'timeline'),head=el(area,'div',null,'legend');el(head,'strong','提交窗口 · 变更路径数');button(head,'查看全部 '+d.commits.length+' 次对比 →',()=>jump(5));
-  const ticks=el(area,'div',null,'ticks'),peak=Math.max(1,...d.commits.map(c=>c.count));
-  for(const c of d.commits){const bar=button(ticks,'',()=>jump(5,0,c.sha));bar.title=c.date.slice(0,10)+' · '+c.count+' 条路径 · '+c.sha.slice(0,8);bar.setAttribute('aria-label',bar.title);bar.style.height=Math.max(3,100*c.count/peak)+'%'}
-  const axis=el(area,'div',null,'legend');el(axis,'span',d.commits[0].date.slice(0,10));el(axis,'span','最高 '+fmt(Math.max(...d.commits.map(c=>c.count)))+' 条路径');el(axis,'span',d.commits.at(-1).date.slice(0,10));
+  const ticks=el(area,'div',null,'ticks');
+  const peak=d.commits.reduce((max,c)=>Math.max(max,c.count),0),scale=Math.max(1,peak);
+  for(const c of d.commits){const bar=button(ticks,'',()=>jump(5,0,c.sha));bar.title=c.date.slice(0,10)+' · '+c.count+' 条路径 · '+c.sha.slice(0,8);bar.setAttribute('aria-label',bar.title);bar.style.height=Math.max(3,100*c.count/scale)+'%'}
+  const axis=el(area,'div',null,'legend');el(axis,'span',d.commits[0].date.slice(0,10));el(axis,'span','最高 '+fmt(peak)+' 条路径');el(axis,'span',d.commits.at(-1).date.slice(0,10));
  }
 }
 function overviewDetail(){
