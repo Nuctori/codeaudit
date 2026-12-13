@@ -1,3 +1,4 @@
+import {atlas} from './atlas';
 import {dashboard} from './dashboard';
 import {flowVisual} from './flow-visual';
 // All project data is inserted as text; no remote resources or eval.
@@ -26,7 +27,7 @@ const person=x=>x?.name||x?.path||x?.file||'—';
 let tab=0,group=0,page=0;const N=12;
 $('scope').textContent=(s.mode==='scip'?'SCIP · 已核验文档 '+ratio(s.matched,s.documents):'语法模式 · 无调用图')+'　/　'+d.schema;
 function jump(t,g=0,q='',state={}){
- if(state.tab==null)remember();drawer(false);tab=t;group=g;page=state.page??0;originFilter.value=state.origin||'';$('query').value=q;$('group').replaceChildren();groups[t].forEach((a,i)=>{const o=el($('group'),'option',a);o.value=i});$('group').value=g;$('group').hidden=groups[t].length<2;render(state.selected??0,state.key);ready=true;
+ if(state.tab==null)remember();drawer(false);tab=t;group=g;page=state.page??0;originFilter.value=state.origin||'';$('query').value=q;$('group').replaceChildren();groups[t].forEach((a,i)=>{const o=el($('group'),'option',a);o.value=i});$('group').value=g;$('group').hidden=groups[t].length<2;render(state.selected??0,state.key,state);ready=true;
  if(state.tab==null&&scrollY>100)scrollTo(0,0);
 }
 views.forEach((name,i)=>button($('tabs'),name,()=>jump(i)).setAttribute('role','tab'));
@@ -153,7 +154,7 @@ function source(){
  if(group===4)return Object.entries(d.ir.defects).map(([label,value])=>({label,desc:fmt(value)}));
  return [d.limitations,d.ir.relations,d.ir.entities,d.symbols.filter(x=>x.unknownSites)][group];
 }
-function render(index=0,key){
+function render(index=0,key,state={}){
  $('top').dataset.tab=tab;$('kind').textContent=groups[tab][group];
  for(const b of $('stats').children)b.dataset.current=String(+b.dataset.tab===tab&&+b.dataset.group===group);
  Array.from($('tabs').children).forEach((b,i)=>b.setAttribute('aria-selected',String(tab===i)));
@@ -166,7 +167,7 @@ function render(index=0,key){
  if(tab===2&&group>=2)$('note').textContent=group===2?'Roslyn 原生 CFG · 不与语法块编号混用；无目标边可表示抛出等终止行为。':group===3?'只显示当前程序集及显式直接源码引用的可能实现，不计入调用图。':'仅投影经核验调用上的参数或返回依赖；切片是近似，不代表必然执行。';
  if(tab===0&&group===0&&!q)overview();
  if(tab===3&&group<2)scatter(rows);
- if(key){const i=rows.findIndex(x=>x.key===key);if(i>=0){page=Math.floor(i/N);index=i%N}}
+ if(key||state.path||state.edge){const i=rows.findIndex(x=>key?x.key===key:state.path?x.path===state.path:x===state.edge);if(i<0)throw Error('无法定位当前证据');page=Math.floor(i/N);index=i%N}
  if(tab===3&&(group===2||group===3))$('note').textContent='至少同改两次。即使两个文件均已核验，未观察到直接边也不代表没有间接依赖。';
  if(tab===3&&group===4)$('note').textContent='有修改记录，但没有可测量函数复杂度。可能是资源、已删除路径、语法错误或无函数体，不能计为零。';
  if(o&&canFilter)$('note').textContent+=' 来源按文件路径或头部推断。调用及同改按起点或 A 端筛选；架构度数仍基于原图。';
@@ -180,4 +181,5 @@ function render(index=0,key){
  list.children[selected].setAttribute('aria-pressed','true');inspect(rows[page*N+selected]);
 }
 $('back').onclick=()=>{page--;render()};$('next').onclick=()=>{page++;render()};$('clear').onclick=()=>jump(tab,group);$('query').oninput=()=>{page=0;render()};$('group').onchange=()=>jump(tab,Number($('group').value));jump(0);
+${atlas}
 `;

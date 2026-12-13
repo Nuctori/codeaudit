@@ -13,11 +13,19 @@ export async function verifyReport(page, url) {
   });
   try {
     await page.goto(url);
-    await page.waitForSelector('#tabs button', {timeout: 90000});
+    await page.waitForSelector('#atlas[data-ready="true"], body:not(.atlasMode) #tabs button', {timeout: 90000});
     const result = await page.evaluate(async () => {
       const q = id => document.getElementById(id);
       const errors = window.__codeAuditReportErrors;
       if (!Array.isArray(errors)) throw Error('Missing navigation error collector');
+      if (q('atlas')) {
+        if (q('atlas').dataset.ready !== 'true') throw Error('Atlas failed to initialize');
+        for (const id of ['depMode', 'mapMode']) {
+          q(id).click();
+          if (!q('atlasArt').querySelector('[data-module]')) throw Error('Missing architecture: ' + id);
+        }
+        q('toDesk').click();
+      }
       let checked = 0, filters = 0;
       const extra = [];
       for (const tab of q('tabs').children) {

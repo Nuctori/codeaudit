@@ -14,6 +14,7 @@ $('return').onclick=()=>{
  jump(prev.tab,prev.group,prev.query,prev);$('return').hidden=!trail.length;scrollTo(0,prev.scroll);
 };
 document.addEventListener('keydown',e=>{
+ if(document.body.classList.contains('atlasMode'))return;
  if(e.key==='Escape'){drawer(false);return}
  if(e.key==='/'&&!e.altKey&&!e.ctrlKey&&!e.metaKey&&!['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName)){
   e.preventDefault();drawer(false);$('query').focus();$('query').select();
