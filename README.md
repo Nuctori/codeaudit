@@ -2,6 +2,27 @@
 
 离线审查工具，将**语法事实、索引确认的静态调用、Git 共同演化**分开呈现。默认分析不会执行目标仓库，不启动编译器、构建进程或语言服务器。无需账号、网络或 AI 服务。
 
+## 离线工作台与外部分析接口
+
+安装依赖并构建后，`codeaudit` 可替换为 `node dist/cli.js`。输出请选尚不存在的路径。打开 HTML 不需要服务器、模型或密钥。
+
+```sh
+codeaudit study . --json facts.json --html facts.html
+codeaudit study . --limit 100 --include-source --include-diff --json local.json --html local.html
+codeaudit query overview --snapshot local.json
+codeaudit query symbol --snapshot local.json --scope business --limit 10 --max-bytes 8192
+codeaudit knowledge gaps --snapshot local.json --limit 10
+codeaudit visualize --snapshot local.json --html local-copy.html
+```
+
+默认不附源码和 Git 补丁。**两个 include 选项分别授权将源码和历史内容写入所有指定产物，可能含秘密和已删除的文本。** 从已有快照重绘或导入知识会保留已有私有包；筛选视图不是脱敏。源码与扫描时的内容戳必须一致，按内容去重，最多 20,000 个文件、单个 2 MiB、合计 32 MiB。历史为真实首父文件差异，优先收录有函数变化的文件，最多尝试 128 份、单份 512 KiB、合计 12 MiB；不为根提交伪造父版本。没打包不等于没变化。工作台可从函数、关系位置、历史点打开检查器。代码页是当前工作区快照，变更页是对应提交的文件补丁，两者不一定相同。
+
+默认开发全仓。左上角可切换业务、验证与测试、工具、独立发布，按范围内的边重算关系和效应。旧发布输入缺失符号时只展示文件图，不借用开发符号。发布语法度量可能包含未激活分支；发布图没有独立记录的控制流、状态访问及函数历史不补算。原始记录、调查问答和目录全景保留原来的专用范围，只从全仓进入。没有可核验索引时可以看语法和历史，不推测调用关系。
+
+`query` 支持 `overview modules entrypoints symbol callers callees dependencies cycles effects state impact complexity history diff source`。`--id` 使用完整符号键，`--path` 使用项目相对路径，`diff` 要求 `--commit` 完整提交号，`source` 需要 `--path`。`--scope total|business|verification|editor|runtime`，`--include-evidence` 获取额外位置，`--limit` 默认 50，`--max-bytes` 默认 65536（128 至 1048576）。同一快照、范围和过滤条件下用 `nextCursor` 作为下次 `--cursor`，直到 null。JSON 错误返回非零退出码，不会为查询访问未打包的本地源码。
+
+可选：[初始化 Skill](skills/codeaudit-init/SKILL.md) · [注解协议](schemas/knowledge.schema.json) · [审计质量说明](AUDIT-QUALITY.md)。导入和校验对人类与外部 Agent 使用同一协议。笔记是外部说明，不产生新调用边，也不能覆盖度量。
+
 ## C#：可选的本地 Roslyn 方法索引
 
 语法扫描先保留原来能正常解析的语法树，在 C# 语法出错或发现扩展块候选时用 ABI 15 语法对同一原文重试；两次失败仍报告异常。此过程不需要 .NET。跨文件调用仍只消费 SCIP，不按名称猜测。

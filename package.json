@@ -23,7 +23,10 @@
   "files": [
     "dist",
     "scripts",
-    "docs"
+    "docs",
+    "skills/codeaudit-init",
+    "schemas/knowledge.schema.json",
+    "AUDIT-QUALITY.md"
   ],
   "engines": {
     "node": ">=18"

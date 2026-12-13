@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CodeAudit knowledge overlay",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["snapshotStamp", "annotations"],
+  "properties": {
+    "snapshotStamp": {"$ref": "#/$defs/hash"},
+    "annotations": {"type": "array", "items": {"$ref": "#/$defs/annotation"}}
+  },
+  "$defs": {
+    "hash": {"type": "string", "pattern": "^[a-f0-9]{64}$", "maxLength": 64},
+    "text": {"type": "string", "pattern": "\\S"},
+    "ref": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "id"],
+      "properties": {
+        "kind": {"enum": ["project", "module", "file", "symbol", "commit", "state", "entity"]},
+        "id": {"$ref": "#/$defs/text"}
+      },
+      "if": {"properties": {"kind": {"const": "project"}}},
+      "then": {"properties": {"id": {"const": "project"}}}
+    },
+    "annotation": {
+      "type": "object", "additionalProperties": false,
+      "required": ["target", "category", "title", "description", "source"],
+      "properties": {
+        "target": {"$ref": "#/$defs/ref"},
+        "category": {"$ref": "#/$defs/text"},
+        "title": {"$ref": "#/$defs/text"},
+        "description": {"$ref": "#/$defs/text"},
+        "source": {
+          "type": "object", "additionalProperties": false, "required": ["kind"],
+          "properties": {"kind": {"enum": ["human", "llm"]}, "name": {"$ref": "#/$defs/text"}}
+        },
+        "reviewStatus": {"enum": ["pending", "approved", "rejected"], "default": "pending"},
+        "businessGroup": {"$ref": "#/$defs/text"},
+        "evidence": {"type": "array", "items": {"$ref": "#/$defs/ref"}},
+        "contentHash": {"$ref": "#/$defs/hash", "readOnly": true},
+        "stale": {"type": "boolean", "readOnly": true}
+      },
+      "if": {"properties": {"source": {"type": "object", "properties": {"kind": {"const": "llm"}}}}},
+      "then": {"properties": {"reviewStatus": {"const": "pending"}}}
+    }
+  }
+}

@@ -153,4 +153,5 @@ export async function study(directory:string,options:StudyOptions={}){
 }
 export type Study=Awaited<ReturnType<typeof study>> & {
   sourcePack?:import('./source-pack').SourcePack;
+  knowledge?:import('./knowledge').Knowledge;
 };

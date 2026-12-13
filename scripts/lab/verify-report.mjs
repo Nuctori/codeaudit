@@ -1,5 +1,5 @@
 // Run inside ego-browser with a dedicated page. Install before navigating, not after hydration.
-export async function verifyReport(page, url) {
+export async function verifyReport(page, url, {expectedDispatchCount} = {}) {
   const {identifier} = await page.cdp('Page.addScriptToEvaluateOnNewDocument', {
     source: `(() => {
       const errors = [];
@@ -14,7 +14,7 @@ export async function verifyReport(page, url) {
   try {
     await page.goto(url);
     await page.waitForSelector('#studio[data-ready="true"]', {timeout: 90000});
-    const result = await page.evaluate(async () => {
+    const result = await page.evaluate(async expectedDispatchCount => {
       const q = id => document.getElementById(id);
       const errors = window.__codeAuditReportErrors;
       if (!Array.isArray(errors)) throw Error('Missing navigation error collector');
@@ -75,6 +75,30 @@ export async function verifyReport(page, url) {
           }
         }
       }
+      const help=q('board').querySelector('.studioHead button');
+      help.click();
+      if(q('board').querySelector('.readingHint')?.hidden!==false)throw Error('Missing plain-language explanation');
+      help.click();
+      const switchRange=value=>{
+        const menu=q('analysisRange');menu.value=value;menu.dispatchEvent(new Event('change'));
+        if(q('studio').dataset.range!==value||q('analysisRange').value!==value||q('analysisRange')===menu)throw Error('Scope not remounted: '+value);
+      };
+      const chart=id=>[...q('rail').querySelectorAll('[data-chart]')].find(b=>b.dataset.chart===id).click();
+      chart('3');
+      const inspect=q('selection').querySelector('.inspect');
+      if(inspect){
+        const key=inspect.dataset.symbol,path=inspect.dataset.file;
+        inspect.click();const lens=q('codeLens');
+        if(!lens?.open||!key||lens.dataset.symbol!==key||lens.dataset.file!==path)throw Error('Wrong inspector identity');
+        if(lens.dataset.tab==='源码'&&!lens.querySelector('.here'))throw Error('No source focus');
+        lens.close();await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+        if(q('selection').dataset.symbol!==key)throw Error('Lost selection on close');
+      }
+      for(const option of [...q('analysisRange').options])if(!option.disabled&&option.value!=='total'){
+        switchRange(option.value);chart('2');chart('9');
+        if(q('studio').dataset.chart!=='9'||!q('surface').querySelector('svg'))throw Error('Broken scoped graph');
+      }
+      switchRange('total');
       open('接手问答');
       const questions = q('brief')?.querySelectorAll('[data-question]');
       if (questions?.length !== 14 || q('brief').dataset.ready !== 'true') throw Error('Missing takeover questions');
@@ -130,7 +154,9 @@ export async function verifyReport(page, url) {
           check();
           if (tab.textContent === '程序流' && i >= 2) {
             extra.push([group.options[i].text, q('count').innerText]);
-            if (!q('list').querySelector('button')) errors.push('missing evidence: ' + group.options[i].text);
+            if (group.options[i].text==='可能派发' && expectedDispatchCount===0) {
+              if(q('list').querySelector('button')||q('count').innerText!=='没有符合条件的证据')errors.push('unexpected dispatch candidates');
+            } else if (!q('list').querySelector('button')) errors.push('missing evidence: ' + group.options[i].text);
           }
           if (!q('origin').hidden) {
             q('origin').selectedIndex = 1;
@@ -143,7 +169,7 @@ export async function verifyReport(page, url) {
       }
       await new Promise(resolve => setTimeout(resolve, 0));
       return {checked, filters, extra, errors};
-    });
+    },expectedDispatchCount??null);
     if (result.errors.length || result.checked !== 34 || result.filters !== 23 || result.extra.length !== 4)
       throw Error('Browser verification failed: ' + JSON.stringify(result));
     return result;
