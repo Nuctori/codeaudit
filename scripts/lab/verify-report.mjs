@@ -18,6 +18,8 @@ export async function verifyReport(page, url) {
       const q = id => document.getElementById(id);
       const errors = window.__codeAuditReportErrors;
       if (!Array.isArray(errors)) throw Error('Missing navigation error collector');
+      const hintMode = q('hintMode');
+      if (!hintMode || hintMode.tagName !== 'BUTTON' || hintMode.disabled) throw Error('Missing or disabled point-to-read button: #hintMode');
       if (q('atlas')) {
         if (q('atlas').dataset.ready !== 'true') throw Error('Atlas failed to initialize');
         if (q('guide')) {
@@ -32,14 +34,13 @@ export async function verifyReport(page, url) {
           q(id).click();
           const node = q('atlasArt').querySelector('[data-module]');
           if (!node) throw Error('Missing architecture: ' + id);
-          if (q('hintMode')) {
-            q('hintMode').click();
-            node.dispatchEvent(new MouseEvent('click', {bubbles:true, cancelable:true}));
-            if (q('meaning').hidden || !q('meaning').innerText.includes('个文件') || !node.isConnected)
-              throw Error('Point-to-read mode lost selection: ' + id);
-            document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape'}));
-            if (!q('meaning').hidden || q('hintMode').getAttribute('aria-pressed') !== 'false') throw Error('Explanation did not close');
-          }
+          hintMode.click();
+          if (!hintMode.isConnected || hintMode.getAttribute('aria-pressed') !== 'true') throw Error('Point-to-read mode not activated: ' + id);
+          node.dispatchEvent(new MouseEvent('click', {bubbles:true, cancelable:true}));
+          if (q('meaning').hidden || !q('meaning').innerText.includes('个文件') || !node.isConnected)
+            throw Error('Point-to-read mode lost selection: ' + id);
+          document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape'}));
+          if (!q('meaning').hidden || hintMode.getAttribute('aria-pressed') !== 'false') throw Error('Explanation did not close');
         }
         q('toDesk').click();
       }
@@ -55,14 +56,13 @@ export async function verifyReport(page, url) {
           group.value = String(i);
           group.dispatchEvent(new Event('change'));
           checked++;
-          if (q('hintMode')) {
-            const help = q('note').querySelector('.why');
-            if (!help) throw Error('Missing explanation: ' + group.options[i].text);
-            help.click();
-            if (q('meaning').hidden || !q('meaning').querySelector('p')?.textContent || q('meaning').innerText.includes('undefined'))
-              throw Error('Empty explanation: ' + group.options[i].text);
-            help.click();
-          }
+          if (!hintMode.isConnected || hintMode.disabled) throw Error('Point-to-read button unavailable: #hintMode');
+          const help = q('note').querySelector('.why');
+          if (!help) throw Error('Missing explanation: ' + group.options[i].text);
+          help.click();
+          if (q('meaning').hidden || !q('meaning').querySelector('p')?.textContent || q('meaning').innerText.includes('undefined'))
+            throw Error('Empty explanation: ' + group.options[i].text);
+          help.click();
           check();
           if (tab.textContent === '程序流' && i >= 2) {
             extra.push([group.options[i].text, q('count').innerText]);
