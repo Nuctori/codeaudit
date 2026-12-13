@@ -21,7 +21,11 @@ export async function verifyReport(page, url) {
       const hintMode = q('hintMode');
       if (!hintMode || hintMode.tagName !== 'BUTTON' || hintMode.disabled) throw Error('Missing or disabled point-to-read button: #hintMode');
       const charts=q('rail').querySelectorAll('[data-chart]');
-      if(charts.length!==7||['brief','atlas','guide','top'].some(id=>q(id).offsetHeight))throw Error('Stacked or missing visual workspace');
+      if(charts.length!==11||new Set([...charts].map(b=>b.dataset.chart)).size!==11||['brief','atlas','guide','top'].some(id=>q(id).offsetHeight))throw Error('Stacked or missing visual workspace');
+      if(innerWidth>820&&innerHeight>=660)for(const item of charts){
+        const rect=item.getBoundingClientRect();
+        if(rect.height<25||rect.height>55||rect.top<0||rect.bottom>innerHeight||!item.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2)))throw Error('Unreachable chart: '+item.textContent);
+      }
       const open=label=>{
         [...q('rail').querySelectorAll('button')].find(x=>x.textContent===label).click();
       };
@@ -31,6 +35,14 @@ export async function verifyReport(page, url) {
         if(!q('surface').querySelector('[data-pick]')&&!q('surface').querySelector('.emptyStudio'))throw Error('No interactive chart: '+b.textContent);
         const picks=q('surface').querySelectorAll('[data-pick]');
         if(picks.length&&[...picks].filter(n=>n.tabIndex===0).length!==1)throw Error('Expected one chart Tab stop: '+b.textContent);
+        if(b.dataset.chart==='2'&&picks.length){
+          const center=q('surface').querySelector('[data-pick=source]');
+          if(!center?.dataset.symbol||center.dataset.symbol!==q('selection').dataset.symbol)throw Error('Call focus lost');
+        }
+        if(b.dataset.chart==='9'&&picks.length){
+          const node=q('surface').querySelector('[aria-pressed=true]');
+          if(!node?.dataset.pick||node.dataset.pick!==q('selection').dataset.symbol)throw Error('Effect identity mismatch');
+        }
         if(b.dataset.chart==='0'){
           const priority=q('selection').querySelector('[data-priority]');
           if(priority){
