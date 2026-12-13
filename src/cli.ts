@@ -236,6 +236,9 @@ function printHelp(): void {
 
 用法: codeaudit scan [目录] [选项]
   codeaudit study [目录] [--scip index.scip] [--limit 30] [--html file.html] [--json data.json]
+      [--include-source] [--include-diff]  显式打包私有源码或 Git 差异
+  codeaudit visualize --snapshot data.json --html file.html
+  codeaudit query <类型> --snapshot data.json [--scope total|runtime|business|verification|editor] [--limit 50] [--max-bytes 65536]
   codeaudit evolution [目录] --html <file.html> [--limit 100]   全文件 Git 热点与共同变化
   --scip <index.scip>  唯一调用边来源；无有效索引时仅语法分析
       codeaudit review <目录> --private-source --html <file> [--limit 30]  私有审查（含源码，勿分享）
@@ -562,6 +565,12 @@ function capStateCoupling(
 }
 async function main(): Promise<void> {
 	const startedAt = Date.now();
+ const operation=process.argv[2];
+ if(operation==='query'||operation==='visualize'){
+  try{const {offline}=await import('./lab/offline.js');offline(operation,process.argv.slice(3))}
+  catch(err){process.exitCode=1;process.stdout.write(JSON.stringify({ok:false,error:err instanceof Error?err.message.slice(0,240):'invalid input'}))}
+  return;
+ }
 	if(process.argv[2]==='study'){
   const {runStudy}=await import('./lab/command.js');
   return runStudy(process.argv.slice(3));
