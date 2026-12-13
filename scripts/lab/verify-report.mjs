@@ -42,20 +42,24 @@ export async function verifyReport(page, url) {
         }
         if(b.dataset.chart==='3')for(const point of picks){
           if(point.querySelector('circle')?.getAttribute('fill')!=='#cb5b2d')continue;
+          const symbol=point.dataset.pick;
           point.dispatchEvent(new MouseEvent('click',{bubbles:true}));
-          if(!/复杂度净变化\s+[1-9]/.test(q('selection').innerText))throw Error('Growth bubble selected an unrelated function');
+          if(!symbol||q('selection').dataset.symbol!==symbol||!/^true$/.test(point.getAttribute('aria-pressed'))||!/复杂度净变化\s+[1-9]/.test(q('selection').innerText))throw Error('Growth bubble selected an unrelated function');
         }
         if(b.dataset.chart==='5'&&picks.length){
-          for(const bar of [...picks].slice(0,12)){
+          const selectedSha=()=>q('surface').querySelector('[data-pick][aria-pressed=true]')?.dataset.sha;
+          const targets=[...picks].map(bar=>({index:bar.dataset.pick,sha:bar.dataset.sha,count:Number(bar.dataset.functions)}));
+          for(const {index,sha,count} of targets){
+            if(!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha)||!Number.isSafeInteger(count)||count<0)throw Error('Invalid commit identity or count');
+            if(!count)continue;
+            const bar=[...q('surface').querySelectorAll('[data-pick]')].find(n=>n.dataset.pick===index);
             bar.dispatchEvent(new MouseEvent('click',{bubbles:true}));
-            const fn=q('selection').querySelector('button:not(.primary)');
-            if(!fn)continue;
-            const sha=q('selection').querySelector('h2').textContent;
+            const fn=q('selection').querySelector('button[data-symbol]'),symbol=fn?.dataset.symbol;
+            if(!symbol||selectedSha()!==sha||q('selection').dataset.sha!==sha)throw Error('Incorrect commit selection');
             fn.click();
-            if(q('studio').dataset.chart!=='4'||!q('selection').textContent.includes(sha))throw Error('Revision changed during navigation');
+            if(q('studio').dataset.chart!=='4'||selectedSha()!==sha||q('selection').dataset.sha!==sha||q('selection').dataset.symbol!==symbol)throw Error('Revision changed during navigation');
             q('selection').querySelector('.primary').click();
-            if(q('selection').querySelector('h2').textContent!==sha)throw Error('Revision changed on return');
-            break;
+            if(q('studio').dataset.chart!=='5'||selectedSha()!==sha||q('selection').dataset.sha!==sha)throw Error('Revision changed on return');
           }
         }
       }
