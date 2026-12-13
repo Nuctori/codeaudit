@@ -4,18 +4,20 @@ export const takeoverStyle=String.raw`
 export const takeoverClient=String.raw`
 function takeover(go){
  const host=$('brief'),q=d.quality;if(!q)return;
- const r=q.recovery,entry=q.entry,base=p=>p.split('/').at(-1),func=d.symbols.filter(x=>x.kind==='function'&&!x.parseError);
+ const failure=q.entry?.status==='failed'?q.entry:null;
+ const r=q.recovery,entry=failure?null:q.entry,base=p=>p.split('/').at(-1),func=d.symbols.filter(x=>x.kind==='function'&&!x.parseError);
  const mods=(r?.modules||[]).map(m=>({...m})).sort((a,b)=>b.files.length-a.files.length),owner=new Map(),byId=new Map();
  const title=m=>m.name.split(' · ')[0]+' #'+m.idx;
  mods.forEach((m,i)=>{m.idx=i+1;byId.set(m.id,m);for(const f of m.files)owner.set(f,m)});
  const member=p=>!r||owner.has(p),fn=func.filter(x=>member(x.file)),scope=d.release?'发布配置代理':q.focus==='business'?'业务候选':'全仓';
  const trace=new Map(),allCalls=d.edges;
  for(const e of allCalls){if(!sym.has(e.caller)||!sym.has(e.callee))continue;if(!trace.has(e.caller))trace.set(e.caller,[]);trace.get(e.caller).push(e)}
- const callbacks=fn.filter(f=>/^(Main|main|_Ready|_EnterTree|Awake|Start)$/.test(f.name.split('.').at(-1))).sort((a,b)=>(trace.get(b.key)?.length||0)-(trace.get(a.key)?.length||0));
- const starts=entry?func.filter(x=>x.file===entry.file&&/\.(?:_Ready|_EnterTree|_Process|_PhysicsProcess|_Input)$/.test(x.name)):callbacks;
+ const callbacks=failure?[]:fn.filter(f=>/^(Main|main|_Ready|_EnterTree|Awake|Start)$/.test(f.name.split('.').at(-1))).sort((a,b)=>(trace.get(b.key)?.length||0)-(trace.get(a.key)?.length||0));
+ const starts=entry?func.filter(x=>x.file===entry.file&&/(?:^|\.)(?:_Ready|_EnterTree|_Process|_PhysicsProcess|_Input)$/.test(x.name)):callbacks;
  function paths(start){const queue=[{key:start.key,path:[]}],seen=new Set([start.key]);let best=[];
   for(let i=0;i<queue.length&&i<160;i++){const v=queue[i];if(v.path.length>best.length)best=v.path;if(best.length===5)break;
-   for(const e of trace.get(v.key)||[]){if(seen.has(e.callee)||!member(e.to))continue;seen.add(e.callee);queue.push({key:e.callee,path:v.path.concat(e)});if(queue.length>=160)break}if(queue.length>=160)break;
+   if(queue.length>=160)continue;
+   for(const e of trace.get(v.key)||[]){if(seen.has(e.callee)||!member(e.to))continue;seen.add(e.callee);queue.push({key:e.callee,path:v.path.concat(e)});if(queue.length>=160)break}
   }return best;
  }
  const routes=starts.slice(0,16).map(x=>({x,steps:paths(x)}));
@@ -66,11 +68,17 @@ function takeover(go){
  ask('主要模块有哪些？',mods.length?mods.slice(0,3).map(m=>title(m)+' ('+m.files.length+')').join('、'):noGraph,()=>{const bar=el(answer,'div',null,'mod');for(const m of mods.slice(0,6)){const b=button(bar,'',()=>choose(m));el(b,'b',title(m));el(b,'small',m.files.length+' 文件 · '+m.directories.length+' 目录');el(b,'i').style.width=m.files.length*100/mods[0].files.length+'%'}el(answer,'p','组名是目录提示，编号用于区分同名组。按调用和引用连接恢复，不推测业务含义。')});
  ask('模块怎样协作？',pair?title(byId.get(pair.from))+' → '+title(byId.get(pair.to))+' · '+pair.edges+' 对文件':r?'未见跨组关系':noGraph,()=>{for(const e of links.slice(0,5))button(answer,title(byId.get(e.from))+' → '+title(byId.get(e.to))+'　'+e.edges+' 对文件',()=>choose(byId.get(e.from)));if(pair)choose(byId.get(pair.from))});
  ask('哪些是核心？',core?title(core)+' 被 '+incoming(core)+' 个组使用':r?'没有可区分的跨组使用关系':noGraph,()=>{el(answer,'p','按不同使用方模块数排序，优先找公共接口。共享面广不等于业务最重要。');for(const m of mods.filter(x=>incoming(x)).sort((a,b)=>incoming(b)-incoming(a)).slice(0,4))button(answer,title(m)+' · '+incoming(m)+' 个上游',()=>choose(m));choose(core)});
+ if(failure){
+  const why=failure.stage+'：'+failure.reason;
+  ask('从哪里启动？','入口解析失败 · '+why,()=>card(answer,'未启用名称候选','请核对当前提交的 Git 对象和文件编码后重新生成报告。',true));
+  ask('主要执行链路？','入口未核验，已停止追踪',()=>card(answer,why,'不会用其他同名回调替代入口。',true));
+ }else{
  ask('从哪里启动？',entry?base(entry.scene)+' → '+base(entry.file):'没有启动配置见证；'+callbacks.length+' 个命名候选',()=>{if(entry){card(answer,'project.godot → '+entry.scene,entry.key+' · '+entry.sha.slice(0,10));card(answer,'根节点脚本',entry.file);choose(owner.get(entry.file))}else el(answer,'p','没有可核对的根场景或启动清单。下列名称仅用于寻找回调，不能认定为启动入口。');for(const x of starts.slice(0,4))inspectFn(answer,x)});
  ask( '主要执行链路？',route?.steps.length?(entry?'静态样例：':'候选样例：')+route.x.name+' → '+sym.get(route.steps[0].callee).name+' …':'没有逐跳连续的已核验调用',()=>{el(answer,'p','从'+(entry?'主场景根脚本回调':'命名候选')+'出发，抽样最多 5 跳。每步按相同符号衔接，不代表实际运行顺序。');for(const v of routes.slice(0,entry?5:2)){
    const label=({_Ready:'场景就绪',_Process:'每帧更新',_Input:'输入事件',_PhysicsProcess:'物理更新',_EnterTree:'进入场景树'})[v.x.name.split('.').at(-1)];
    const exits=trace.get(v.x.key)||[];const row=card(answer,label||'入口候选',exits.length+' 个直接调用位置');inspectFn(row,v.x);
    if(exits.length>1){const branches=el(row,'details');el(branches,'summary','查看所有直接分支');for(const e of exits)button(branches,':'+(e.range[0]+1)+' → '+sym.get(e.callee).name,()=>{$('toDesk').click();jump(1,3,'',{edge:e});drawer(true)})}for(const e of v.steps){const a=card(answer,'↓ '+sym.get(e.callee).name,base(e.from)+':'+(e.range[0]+1)+' → '+base(e.to));button(a,'查调用位置',()=>{$('toDesk').click();jump(1,3,'',{edge:e});drawer(true)})}if(!v.steps.length)el(answer,'p','此处没有可继续的已核验边。')}});
+ }
  ask('职责是否分散？',klass?klass.name+'：'+klass.methods+' 个方法分成 '+klass.lcom4+' 群':'未发现满足分群判据的类',()=>{if(klass){card(answer,klass.file,'按共享实例状态或类内调用连接。先检查各群是否各自维护不同状态。');choose(owner.get(klass.file));follow(answer,'展开方法群',6,klass.name)}});
  ask('哪些耦合值得查？',ring?ring.size+' 文件形成调用环组 · '+ring.internal+' 对连接':r?'未观察到多文件方法调用环':noGraph,()=>{if(ring){card(answer,ring.path.map(base).join(' → '),'同一强连通组内的一条闭合路径，不等于所有文件相互直接调用。',true);choose(owner.get(ring.path[0]));follow(answer,'逐边查看',2)}if(r)el(answer,'p','纳入类型、字段等静态关系后共有 '+r.cycles.all.length+' 个多文件环组。')});
  ask('哪里最难改？',hard?sym.get(hard.key).name+' · 复杂度 '+hard.complexity+' / 嵌套 '+hard.nesting+' 层':'未见高分支且深嵌套的组合',()=>{for(const x of complex.slice(0,3)){const f=sym.get(x.key);const a=card(answer,base(x.file)+' · 复杂度 '+x.complexity+'，嵌套 '+x.nesting+' 层','复杂度 ≥15 且嵌套 ≥3。修改次数 '+fmt(byPath.get(x.file)?.touches)+'，不用于判定缺陷。');inspectFn(a,f)}if(hard)choose(owner.get(hard.file))});
