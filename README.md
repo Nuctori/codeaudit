@@ -355,4 +355,4 @@ npm test    # 888 个测试：单元 + 多语言 E2E + 合成大库 + 自扫描 
 
 ## License
 
-MIT
+MITNC-1.0
